@@ -1,0 +1,41 @@
+{
+  "name": "vocal-quest-2",
+  "version": "1.0.0",
+  "description": "Desktop app for developing vocal skills and understanding music",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "prepackage:win": "node scripts/create-icon.cjs",
+    "package:win": "electron-builder --win dir"
+  },
+  "build": {
+    "appId": "com.vocalquest.desktop",
+    "productName": "Vocal Quest 2",
+    "allowMissingDependencies": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "release-v9"
+    },
+    "files": [
+      "index.html",
+      "styles.css",
+      "app.js",
+      "theory.js",
+      "progress.js",
+      "ear-training.js",
+    "practice.js",
+      "main.cjs",
+      "assets/vocal-quest-icon.ico"
+    ],
+    "win": {
+      "target": [
+        "dir"
+      ],
+      "icon": "assets/vocal-quest-icon.ico"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  }
+}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#171923" />
+    <title>Vocal Quest 2</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="theory.js" defer></script>
+    <script src="progress.js" defer></script>
+    <script src="ear-training.js" defer></script>
+    <script src="practice.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div class="header-top">
+          <a class="brand" href="#home" aria-label="Vocal Quest 2 — главная">
+            <span class="brand-mark" aria-hidden="true">VQ</span>
+            <span class="brand-name">Vocal Quest <span>2</span></span>
+          </a>
+          <div class="header-actions">
+            <div class="xp-hud" id="xp-hud" aria-label="Уровень и опыт"></div>
+            <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Переключить на светлую тему">☼ <span>Светлая тема</span></button>
+          </div>
+        </div>
+
+        <nav class="primary-nav" aria-label="Основное меню">
+          <button class="nav-item" type="button" data-section="home" aria-current="page">Главная</button>
+          <button class="nav-item" type="button" data-section="diagnostics">Диагностика</button>
+          <button class="nav-item" type="button" data-section="theory">Теория</button>
+          <button class="nav-item" type="button" data-section="ear">Слух</button>
+          <button class="nav-item" type="button" data-section="practice">Практика</button>
+          <button class="nav-item" type="button" data-section="recorder">Диктофон</button>
+          <button class="nav-item" type="button" data-section="questionnaire">Опросник</button>
+          <button class="nav-item" type="button" data-section="profile">Профиль</button>
+        </nav>
+      </header>
+
+      <main class="workspace" id="workspace">
+        <h1 class="workspace-title" id="section-title">Главная</h1>
+        <div class="workspace-canvas" id="workspace-canvas" aria-live="polite"></div>
+      </main>
+    </div>
+  </body>
+</html>
