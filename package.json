@@ -4,9 +4,10 @@
   "description": "Desktop app for developing vocal skills and understanding music",
   "main": "main.cjs",
   "scripts": {
-    "start": "electron .",
+    "start": "npm run build:separation && electron .",
+    "build:separation": "node scripts/build-separation.cjs",
     "prepackage:win": "node scripts/create-icon.cjs",
-    "package:win": "electron-builder --win dir"
+    "package:win": "npm run build:separation && electron-builder --win dir"
   },
   "build": {
     "appId": "com.vocalquest.desktop",
@@ -14,7 +15,7 @@
     "allowMissingDependencies": true,
     "npmRebuild": false,
     "directories": {
-      "output": "release-v9"
+      "output": "release-v13"
     },
     "files": [
       "index.html",
@@ -23,7 +24,9 @@
       "theory.js",
       "progress.js",
       "ear-training.js",
-    "practice.js",
+      "practice.js",
+      "recorder.js",
+      "separation.bundle.js",
       "main.cjs",
       "assets/vocal-quest-icon.ico"
     ],
@@ -36,6 +39,11 @@
   },
   "devDependencies": {
     "electron": "^45.6.1",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.27.4"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.29.0",
+    "web-audio-separation": "^0.3.0"
   }
 }

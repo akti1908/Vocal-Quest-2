@@ -166,6 +166,7 @@ function renderLesson(index) {
 }
 
 function selectSection(section) {
+  window.VQ2Recorder.leave();
   window.VQ2Practice.stop();
   sectionTitle.textContent = sectionTitles[section] ?? sectionTitles.home;
 
@@ -185,6 +186,8 @@ function selectSection(section) {
     workspaceCanvas.innerHTML = window.VQ2Ear.overview();
   } else if (section === "practice") {
     workspaceCanvas.innerHTML = window.VQ2Practice.overview();
+  } else if (section === "recorder") {
+    window.VQ2Recorder.mount(workspaceCanvas);
   } else if (section === "profile") {
     renderProfile();
   } else {
@@ -231,6 +234,7 @@ themeToggle.addEventListener("click", () => {
 });
 
 workspaceCanvas.addEventListener("click", (event) => {
+  if (window.VQ2Recorder.handleClick(event, workspaceCanvas)) return;
   if (window.VQ2Ear.handleClick(event, workspaceCanvas, {
     award: (activity) => progressService.awardXp(activity),
     refreshXp: renderXpHud,
@@ -251,6 +255,10 @@ workspaceCanvas.addEventListener("click", (event) => {
     renderTheoryOverview();
     workspaceCanvas.scrollIntoView({ behavior: "smooth", block: "start" });
   }
+});
+
+workspaceCanvas.addEventListener("keydown", (event) => {
+  window.VQ2Recorder.handleKeydown(event);
 });
 
 workspaceCanvas.addEventListener("submit", (event) => {

@@ -1208,6 +1208,306 @@ html[data-theme="dark"] .pitch-marker.is-in-range { background: #75e59e; }
 html[data-theme="dark"] .pitch-meter-labels { color: #b0b2c0; }
 html[data-theme="dark"] .hold-track { background: #3b3d4b; }
 
+.recorder-screen {
+  width: min(100%, 1160px);
+  margin: 0 auto;
+  padding-top: 22px;
+}
+
+.recorder-intro {
+  max-width: 900px;
+  margin-bottom: 18px;
+}
+
+.recorder-toolbar,
+.recorder-actions,
+.recorder-panel-heading,
+.recorder-chart-key {
+  display: flex;
+  align-items: center;
+}
+
+.recorder-toolbar {
+  min-height: 52px;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.recorder-actions {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.recorder-actions button:disabled {
+  opacity: .48;
+  cursor: not-allowed;
+}
+
+.recorder-stop {
+  background: #a94b56;
+}
+
+.recorder-status,
+.recorder-chart-caption,
+.recorder-live-meta small {
+  color: #777a87;
+  font-size: 12px;
+}
+
+.recorder-download {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  padding: 0 14px;
+  border: 1px solid #d9d5f3;
+  border-radius: 9px;
+  color: #5141be;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.recorder-download[hidden] { display: none; }
+
+.recorder-live-card,
+.recorder-panel {
+  border: 1px solid #e6e7ee;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.recorder-live-card {
+  display: flex;
+  min-height: 126px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 15px;
+  padding: 20px 24px;
+}
+
+.recorder-live-note {
+  margin-top: 6px;
+  color: #5141be;
+  font-size: 34px;
+  font-weight: 760;
+  line-height: 1.1;
+}
+
+.recorder-live-hz {
+  display: block;
+  margin-top: 5px;
+  color: #5f6372;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recorder-live-meta {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  color: #333542;
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recorder-live-meta small {
+  max-width: 240px;
+  text-align: right;
+  line-height: 1.45;
+}
+
+.recorder-panel {
+  margin-bottom: 15px;
+  padding: 20px 22px 14px;
+}
+
+.recorder-panel-heading {
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.recorder-panel-heading h2,
+.recorder-playback h2 {
+  margin: 4px 0 0;
+  color: #2d303d;
+  font-size: 17px;
+  font-weight: 690;
+}
+
+.recorder-chart-key {
+  gap: 7px;
+  color: #6b6e7d;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.recorder-chart-key i {
+  width: 16px;
+  height: 3px;
+  border-radius: 3px;
+  background: #806ae7;
+}
+
+.recorder-chart {
+  overflow-x: auto;
+  overflow-y: hidden;
+  width: 100%;
+}
+
+.recorder-svg {
+  display: block;
+  width: 100%;
+  min-height: 240px;
+  overflow: visible;
+}
+
+.recorder-y-tick line,
+.recorder-x-tick line {
+  stroke: #e8e9f0;
+  stroke-width: 1;
+}
+
+.recorder-y-tick text,
+.recorder-x-tick text,
+.recorder-x-label {
+  fill: #858897;
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  font-size: 10px;
+}
+
+.recorder-y-tick:nth-child(4n + 1) line { stroke: #d7d8e1; }
+.recorder-y-tick:nth-child(4n + 1) text { fill: #646877; font-weight: 650; }
+
+.recorder-pitch-line {
+  fill: none;
+  stroke: #806ae7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 3;
+}
+
+.recorder-svg.is-playable { cursor: crosshair; }
+.recorder-playhead { stroke: #f0a64e; stroke-width: 2; opacity: 0; pointer-events: none; }
+
+.recorder-chart-empty {
+  fill: #999baa;
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  font-size: 13px;
+}
+
+.recorder-chart-caption {
+  margin: 0 0 3px 58px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.recorder-note-count {
+  color: #777a87;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.recorder-table-wrap { overflow-x: auto; }
+
+.recorder-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.recorder-table th {
+  padding: 10px 12px;
+  border-bottom: 1px solid #e6e7ee;
+  color: #777a87;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.recorder-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #f0f0f4;
+  color: #555866;
+  white-space: nowrap;
+}
+
+.recorder-table tbody tr:last-child td { border-bottom: 0; }
+.recorder-table td:first-child strong { color: #302f42; font-size: 13px; }
+.recorder-table td:first-child small { display: block; margin-top: 2px; color: #7565d8; font-size: 9px; }
+.recorder-table tr.recorder-note-row { cursor: pointer; transition: background 120ms ease; }
+.recorder-table tr.recorder-note-row:hover { background: #f5f3ff; }
+.recorder-table tr.recorder-note-row:focus-visible { outline: 2px solid #8170e8; outline-offset: -2px; }
+.recorder-table tr.recorder-note-row.is-playing { background: #eeeaff; }
+
+.recorder-empty-analysis {
+  margin: 0;
+  padding: 22px 12px;
+  color: #8a8c99;
+  font-size: 13px;
+}
+
+.recorder-playback:has(audio) {
+  display: grid;
+  grid-template-columns: auto minmax(200px, 1fr);
+  align-items: center;
+  gap: 18px;
+  margin: 0 0 16px;
+  padding: 14px 18px;
+  border: 1px solid #e6e7ee;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.recorder-playback h2 { font-size: 13px; }
+.recorder-playback audio { width: 100%; height: 36px; }
+
+html[data-theme="dark"] .recorder-live-card,
+html[data-theme="dark"] .recorder-panel,
+html[data-theme="dark"] .recorder-playback:has(audio) {
+  border-color: #343644;
+  background: #222430;
+}
+
+html[data-theme="dark"] .recorder-live-note { color: #c0b6ff; }
+html[data-theme="dark"] .recorder-live-hz,
+html[data-theme="dark"] .recorder-live-meta { color: #d7d8e2; }
+html[data-theme="dark"] .recorder-live-meta small,
+html[data-theme="dark"] .recorder-status,
+html[data-theme="dark"] .recorder-chart-caption,
+html[data-theme="dark"] .recorder-chart-key,
+html[data-theme="dark"] .recorder-note-count,
+html[data-theme="dark"] .recorder-empty-analysis { color: #aeb0bd; }
+html[data-theme="dark"] .recorder-panel-heading h2,
+html[data-theme="dark"] .recorder-playback h2 { color: #f0eff7; }
+html[data-theme="dark"] .recorder-y-tick line,
+html[data-theme="dark"] .recorder-x-tick line { stroke: #383a48; }
+html[data-theme="dark"] .recorder-y-tick:nth-child(4n + 1) line { stroke: #545665; }
+html[data-theme="dark"] .recorder-y-tick text,
+html[data-theme="dark"] .recorder-x-tick text,
+html[data-theme="dark"] .recorder-x-label { fill: #aeb0bd; }
+html[data-theme="dark"] .recorder-y-tick:nth-child(4n + 1) text { fill: #d5d4df; }
+html[data-theme="dark"] .recorder-table th { border-color: #3a3c4a; color: #aeb0bd; }
+html[data-theme="dark"] .recorder-table td { border-color: #30323e; color: #c6c7d1; }
+html[data-theme="dark"] .recorder-table td:first-child strong { color: #f0eff7; }
+html[data-theme="dark"] .recorder-table tr.recorder-note-row:hover,
+html[data-theme="dark"] .recorder-table tr.recorder-note-row.is-playing { background: #302d46; }
+html[data-theme="dark"] .recorder-download { border-color: #554b82; color: #c0b6ff; }
+
+@media (max-width: 760px) {
+  .recorder-toolbar { align-items: flex-start; flex-direction: column; }
+  .recorder-live-card { padding: 16px; }
+  .recorder-panel { padding: 16px 12px 12px; }
+  .recorder-svg { min-width: 680px; }
+  .recorder-chart { overflow-x: auto; }
+  .recorder-chart-caption { margin-left: 0; }
+  .recorder-playback:has(audio) { grid-template-columns: 1fr; gap: 9px; }
+}
+
 @media (max-width: 1000px) {
   .practice-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1450,6 +1750,41 @@ html[data-theme="dark"] .profile-progress-track {
 
 html[data-theme="dark"] .xp-hud {
   color: #d8d7e2;
+}
+
+.reference-import { margin: 18px 0; }
+.reference-import .recorder-panel-heading p { margin: 7px 0 0; color: #777a87; font-size: 13px; }
+.reference-import-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+.reference-file-label { display: inline-flex; cursor: pointer; }
+.reference-import-controls > span, .reference-status { color: #777a87; font-size: 12px; }
+.reference-status { min-height: 18px; margin: 12px 0 0; }
+.reference-stems { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.reference-stems > div, .reference-vocal-player { display: grid; min-width: 0; gap: 9px; padding: 14px; border: 1px solid #e6e7ee; border-radius: 12px; background: #fafaff; }
+.reference-stems audio, .reference-vocal-player audio { width: 100%; }
+.reference-stems strong, .reference-vocal-player h3 { color: #393b49; font-size: 13px; }
+.reference-vocal-player { margin-bottom: 12px; }
+.recorder-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; }
+.recorder-comparison-column { display: grid; min-width: 0; gap: 12px; }
+.recorder-comparison-title { margin: 4px 0 0; color: #343644; font-size: 18px; }
+.recorder-comparison-column .recorder-panel { min-width: 0; margin: 0; }
+.recorder-comparison-column .recorder-chart { overflow-x: auto; }
+.recorder-comparison-column .recorder-svg { min-width: 680px; }
+.recorder-comparison-column .recorder-table-wrap { max-height: 430px; overflow: auto; }
+html[data-theme="dark"] .reference-import .recorder-panel-heading p,
+html[data-theme="dark"] .reference-import-controls > span,
+html[data-theme="dark"] .reference-status { color: #aeb0bd; }
+html[data-theme="dark"] .reference-stems > div,
+html[data-theme="dark"] .reference-vocal-player { border-color: #343644; background: #1d1f29; }
+html[data-theme="dark"] .reference-stems strong,
+html[data-theme="dark"] .reference-vocal-player h3,
+html[data-theme="dark"] .recorder-comparison-title { color: #f0eff7; }
+
+@media (max-width: 1000px) {
+  .recorder-comparison { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 760px) {
+  .reference-stems { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 760px) {
