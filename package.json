@@ -15,7 +15,7 @@
     "allowMissingDependencies": true,
     "npmRebuild": false,
     "directories": {
-      "output": "release-v13"
+      "output": "release-v17"
     },
     "files": [
       "index.html",
@@ -28,6 +28,9 @@
       "recorder.js",
       "separation.bundle.js",
       "main.cjs",
+      "preload.cjs",
+      "youtube-downloader.cjs",
+      "THIRD_PARTY_NOTICES.md",
       "assets/vocal-quest-icon.ico"
     ],
     "win": {

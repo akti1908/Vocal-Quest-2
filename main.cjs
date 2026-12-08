@@ -1,8 +1,10 @@
 const path = require("node:path");
 const { app, BrowserWindow, Menu, session } = require("electron");
+const { registerYoutubeDownloader } = require("./youtube-downloader.cjs");
 
 app.setAppUserModelId("com.vocalquest.desktop");
 Menu.setApplicationMenu(null);
+let mainWindow = null;
 
 function createMainWindow() {
   const window = new BrowserWindow({
@@ -15,20 +17,27 @@ function createMainWindow() {
     autoHideMenuBar: true,
     icon: path.join(__dirname, "assets", "vocal-quest-icon.ico"),
     webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
+  mainWindow = window;
 
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event, targetUrl) => {
     if (!targetUrl.startsWith("file://")) event.preventDefault();
   });
   window.loadFile(path.join(__dirname, "index.html"));
+  window.on("closed", () => {
+    if (mainWindow === window) mainWindow = null;
+  });
+  return window;
 }
 
 app.whenReady().then(() => {
+  registerYoutubeDownloader(() => mainWindow?.webContents);
   session.defaultSession.setPermissionCheckHandler((webContents, permission, origin, details) =>
     permission === "media" && origin.startsWith("file://") && details.mediaType === "audio"
   );

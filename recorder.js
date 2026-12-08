@@ -36,10 +36,16 @@
         </div>
         <div class="recorder-playback" data-recorder-playback></div>
 
+        <section class="youtube-import recorder-panel">
+          <div class="recorder-panel-heading"><div><span class="eyebrow">Твой ролик</span><h2>Скачать аудио с YouTube</h2><p>Вставь ссылку на свой ролик, доступный без авторизации: Vocal Quest 2 сохранит MP3 в папку «Загрузки» и сразу начнёт разделение. Приватные видео можно выгрузить через YouTube Studio и импортировать ниже.</p></div></div>
+          <div class="youtube-import-controls"><label for="youtube-url">Ссылка на YouTube</label><div><input id="youtube-url" type="url" data-youtube-url placeholder="https://www.youtube.com/watch?v=…" autocomplete="url"><button class="primary-button" type="button" data-youtube-start>Скачать MP3 и разделить</button><button class="secondary-button" type="button" data-youtube-cancel hidden>Отменить</button></div></div>
+          <p class="reference-status" data-youtube-status role="status" aria-live="polite">При первом запуске загрузятся yt-dlp, FFmpeg и Node.js с официальных сайтов; это может занять несколько минут.</p>
+        </section>
+
         <section class="reference-import recorder-panel">
-          <div class="recorder-panel-heading"><div><span class="eyebrow">Эталонная запись</span><h2>Разобрать MP3</h2><p>Добавь песню: приложение выделит вокал и инструментал, затем построит график нот для вокальной дорожки.</p></div></div>
-          <div class="reference-import-controls"><label class="primary-button reference-file-label">Выбрать MP3<input type="file" data-reference-file accept="audio/mpeg,.mp3,audio/*" hidden></label><span data-reference-filename>Файл не выбран</span><button class="primary-button" type="button" data-reference-separate disabled>Выделить вокал и инструментал</button></div>
-          <p class="reference-status" data-reference-status role="status" aria-live="polite">Для первого разделения потребуется загрузить модель; аудио обрабатывается на этом компьютере.</p>
+          <div class="recorder-panel-heading"><div><span class="eyebrow">Эталонная запись</span><h2>Разобрать песню или видео</h2><p>Выбери аудиофайл или MP4, выгруженный из YouTube Studio. Для видео приложение сначала извлечёт аудиодорожку, затем выделит вокал и инструментал.</p></div></div>
+          <div class="reference-import-controls"><label class="primary-button reference-file-label">Выбрать аудио или MP4<input type="file" data-reference-file accept="audio/*,video/mp4,.mp3,.mp4,.wav,.m4a" hidden></label><span data-reference-filename>Файл не выбран</span><button class="primary-button" type="button" data-reference-separate disabled>Извлечь аудио и разделить</button></div>
+          <p class="reference-status" data-reference-status role="status" aria-live="polite">Выгрузи свой ролик через YouTube Studio и выбери полученный MP4. Файл обрабатывается на этом компьютере.</p>
           <div class="reference-stems" data-reference-stems hidden></div>
         </section>
 
@@ -149,7 +155,6 @@
     const to = Math.max(10, elapsed);
     const from = recording.finished ? 0 : Math.max(0, to - chartSeconds);
     const plotWidth = recording.finished ? Math.max(900, (to - from) * 30) : width;
-    const svgWidth = plotWidth + 100;
     const plotSamples = recording.samples.filter((sample) => sample.time >= from && sample.time <= to);
     const groups = [];
     let current = [];
@@ -171,11 +176,13 @@
       ? `<line class="recorder-playhead" data-recorder-playhead x1="0" y1="0" x2="0" y2="${height}" />`
       : "";
     const noteTicks = [];
+    const plotGridLines = [];
     for (let midi = minMidi; midi <= maxMidi; midi += 3) {
       const y = yPosition(440 * 2 ** ((midi - 69) / 12), height);
       const isC = midi % 12 === 0;
       const hz = 440 * 2 ** ((midi - 69) / 12);
-      noteTicks.push(`<g class="recorder-y-tick"><line x1="0" y1="${y.toFixed(1)}" x2="${plotWidth}" y2="${y.toFixed(1)}"/><text x="-10" y="${(y + 4).toFixed(1)}" text-anchor="end">${isC ? `${midiName(midi)} · ${hz.toFixed(0)} Hz` : `${hz.toFixed(0)} Hz`}</text></g>`);
+      noteTicks.push(`<g class="recorder-y-tick"><line x1="72" y1="${y.toFixed(1)}" x2="80" y2="${y.toFixed(1)}"/><text x="70" y="${(y + 4).toFixed(1)}" text-anchor="end">${isC ? `${midiName(midi)} · ${hz.toFixed(0)} Hz` : `${hz.toFixed(0)} Hz`}</text></g>`);
+      plotGridLines.push(`<g class="recorder-y-tick"><line x1="0" y1="${y.toFixed(1)}" x2="${plotWidth}" y2="${y.toFixed(1)}"/></g>`);
     }
     const tickInterval = to <= 30 ? 5 : to <= 120 ? 10 : to <= 600 ? 30 : 60;
     const firstTick = Math.ceil(from / tickInterval) * tickInterval;
@@ -184,9 +191,9 @@
       const x = xPosition(time, from, to, plotWidth);
       timeTicks.push(`<g class="recorder-x-tick"><line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${height}"/><text x="${x.toFixed(1)}" y="${height + 22}" text-anchor="middle">${formatTime(time)}</text></g>`);
     }
-    const empty = recording.samples.some((sample) => sample.hz !== null) ? "" : `<text class="recorder-chart-empty" x="${80 + plotWidth / 2}" y="${height / 2}" text-anchor="middle">${recording.recording ? "Напой устойчивую ноту — частота появится здесь" : "Начни запись, чтобы построить график"}</text>`;
+    const empty = recording.samples.some((sample) => sample.hz !== null) ? "" : `<text class="recorder-chart-empty" x="${plotWidth / 2}" y="${height / 2}" text-anchor="middle">${recording.recording ? "Напой устойчивую ноту — частота появится здесь" : "Начни запись, чтобы построить график"}</text>`;
 
-    return `<svg class="recorder-svg ${recording.finished ? "is-playable" : ""}" viewBox="0 0 ${svgWidth} 310" style="width:${svgWidth}px" data-svg-width="${svgWidth}" data-plot-width="${plotWidth}" data-chart-from="${from}" data-chart-to="${to}" role="img" aria-label="График высоты нот по времени в герцах. Нажми на участок ноты, чтобы воспроизвести запись с её начала"><g transform="translate(80 12)">${noteTicks.join("")}${timeTicks.join("")}${paths}${playhead}</g>${empty}<text class="recorder-x-label" x="${80 + plotWidth / 2}" y="304" text-anchor="middle">Время от начала записи</text></svg>`;
+    return `<div class="recorder-chart-axis" aria-hidden="true"><svg viewBox="0 0 80 310" width="80" height="310"><g transform="translate(0 12)">${noteTicks.join("")}</g></svg></div><div class="recorder-chart-scroller"><svg class="recorder-svg ${recording.finished ? "is-playable" : ""}" viewBox="0 0 ${plotWidth} 310" style="width:${plotWidth}px" data-svg-width="${plotWidth}" data-plot-width="${plotWidth}" data-chart-from="${from}" data-chart-to="${to}" role="img" aria-label="График высоты нот по времени в герцах. Нажми на участок ноты, чтобы воспроизвести запись с её начала"><g transform="translate(0 12)">${plotGridLines.join("")}${timeTicks.join("")}${paths}${playhead}</g>${empty}<text class="recorder-x-label" x="${plotWidth / 2}" y="304" text-anchor="middle">Время от начала записи</text></svg></div>`;
   }
 
   function liveSegments(recording) {
@@ -230,6 +237,15 @@
     playhead.setAttribute("x1", String(x));
     playhead.setAttribute("x2", String(x));
     playhead.style.opacity = inView ? "1" : "0";
+    const scroller = svg.closest(".recorder-chart-scroller");
+    if (inView && scroller?.clientWidth) {
+      const visibleWidth = scroller.clientWidth;
+      const margin = visibleWidth * 0.18;
+      const visibleRight = scroller.scrollLeft + visibleWidth;
+      if (x < scroller.scrollLeft + margin || x > visibleRight - margin) {
+        scroller.scrollLeft = Math.max(0, Math.min(scroller.scrollWidth - visibleWidth, x - visibleWidth * 0.68));
+      }
+    }
   }
 
   function playFromNote(recording, index) {
@@ -276,7 +292,6 @@
     if (!chart || !table || !note || !hzLabel) return;
 
     chart.innerHTML = chartMarkup(recording);
-    if (recording.finished) chart.scrollLeft = chart.scrollWidth;
     table.innerHTML = noteTableMarkup(recording);
     const total = liveSegments(recording).length;
     const lastTwo = total % 100;
@@ -301,9 +316,12 @@
     if (recording.audioUrl && playback && !playback.querySelector("audio")) {
       playback.innerHTML = `<h2>Прослушать запись</h2><audio controls preload="metadata" src="${recording.audioUrl}"></audio>`;
       const audio = playback.querySelector("audio");
-      audio.addEventListener("timeupdate", () => {
+      const updateChartPosition = () => {
         highlightPlayingNote(recording, audio.currentTime);
-      });
+      };
+      audio.addEventListener("timeupdate", updateChartPosition);
+      audio.addEventListener("seeking", updateChartPosition);
+      audio.addEventListener("seeked", updateChartPosition);
       audio.addEventListener("play", () => {
         const selected = recording.notes.find((segment) => audio.currentTime >= segment.start && audio.currentTime <= segment.end);
         if (selected && status) status.textContent = `Воспроизведение · ${midiName(selected.midi)} · ${selected.start.toFixed(2)} с`;
@@ -340,7 +358,10 @@
       count.textContent = `${total} ${lastTwo >= 11 && lastTwo <= 14 ? "нот" : lastOne === 1 ? "нота" : lastOne >= 2 && lastOne <= 4 ? "ноты" : "нот"}`;
       player.innerHTML = `<h3>${escapeText(reference.name)} · акапелла</h3><audio controls preload="metadata" src="${reference.audioUrl}"></audio>`;
       const audio = player.querySelector("audio");
-      audio.addEventListener("timeupdate", () => highlightPlayingNote(reference, audio.currentTime));
+      const updateChartPosition = () => highlightPlayingNote(reference, audio.currentTime);
+      audio.addEventListener("timeupdate", updateChartPosition);
+      audio.addEventListener("seeking", updateChartPosition);
+      audio.addEventListener("seeked", updateChartPosition);
     } else {
       table.innerHTML = `<p class="recorder-empty-analysis">Разбор появится после обработки MP3.</p>`;
       count.textContent = "0 нот";
@@ -422,6 +443,74 @@
     }
   }
 
+  function isVideoFile(file) {
+    return file.type.startsWith("video/") || /\.mp4$/i.test(file.name);
+  }
+
+  async function extractAudioTrack(file, status) {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass || !window.MediaRecorder) throw new Error("Извлечение аудио из MP4 недоступно в этой версии приложения.");
+
+    const videoUrl = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    const audio = new AudioContextClass();
+    video.preload = "auto";
+    video.playsInline = true;
+    video.src = videoUrl;
+    let recorder = null;
+    let stream = null;
+    const chunks = [];
+
+    try {
+      await new Promise((resolve, reject) => {
+        video.addEventListener("loadedmetadata", resolve, { once: true });
+        video.addEventListener("error", () => reject(new Error("Не удалось открыть MP4. Выгрузи видео из YouTube Studio ещё раз и попробуй снова.")), { once: true });
+        video.load();
+      });
+      if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error("В MP4 не удалось определить длительность видео.");
+
+      await audio.resume();
+      const source = audio.createMediaElementSource(video);
+      const destination = audio.createMediaStreamDestination();
+      source.connect(destination);
+      stream = destination.stream;
+
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
+        .find((type) => MediaRecorder.isTypeSupported(type));
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+      const recordedAudio = new Promise((resolve, reject) => {
+        recorder.ondataavailable = (event) => {
+          if (event.data.size) chunks.push(event.data);
+        };
+        recorder.onerror = (event) => reject(event.error || new Error("Не удалось извлечь аудиодорожку из MP4."));
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
+        video.addEventListener("ended", () => {
+          if (recorder.state === "recording") recorder.stop();
+        }, { once: true });
+        video.addEventListener("timeupdate", () => {
+          const percent = Math.min(100, Math.round(video.currentTime / video.duration * 100));
+          status.textContent = `Извлекаю аудио из видео · ${percent}%`;
+        });
+      });
+
+      status.textContent = "Извлекаю аудио из видео · 0%";
+      recorder.start(250);
+      await video.play();
+      const blob = await recordedAudio;
+      if (!blob.size) throw new Error("В видео не найдена звуковая дорожка.");
+      return blob;
+    } finally {
+      video.pause();
+      if (recorder?.state === "recording") recorder.stop();
+      stream?.getTracks().forEach((track) => track.stop());
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(videoUrl);
+      await audio.close().catch(() => {});
+    }
+  }
+
   async function separateReference(container) {
     const input = container.querySelector("[data-reference-file]");
     const status = container.querySelector("[data-reference-status]");
@@ -430,22 +519,78 @@
     const file = input?.files?.[0];
     if (!file || !window.VQ2Separator) return;
     button.disabled = true;
-    status.textContent = "Загружаю модель разделения… При первом запуске это может занять несколько минут.";
+    status.textContent = isVideoFile(file) ? "Готовлю аудио из видео…" : "Загружаю модель разделения… При первом запуске это может занять несколько минут.";
     stemsBox.hidden = true;
     try {
       if (importedAudioUrl) URL.revokeObjectURL(importedAudioUrl);
-      importedAudioUrl = URL.createObjectURL(file);
-      const stems = await window.VQ2Separator.separate(importedAudioUrl, (progress) => {
-        if (progress.stage === "loading-model") status.textContent = "Загружаю модель разделения вокала…";
-        else if (progress.stage === "demixing") status.textContent = `Разделяю дорожки · обработан фрагмент ${progress.chunk || 1} из ${progress.totalChunks || "…"}`;
-        else status.textContent = "Сохраняю вокал и инструментал…";
-      });
-      stemsBox.innerHTML = `<div><strong>Инструментал</strong><audio controls preload="metadata" src="${stems.instrumentalUrl}"></audio><a class="recorder-download" href="${stems.instrumentalUrl}" download="${escapeText(file.name.replace(/\.mp3$/i, ""))}-instrumental.wav">Скачать инструментал</a></div><div><strong>Акапелла</strong><audio controls preload="metadata" src="${stems.vocalsUrl}"></audio><a class="recorder-download" href="${stems.vocalsUrl}" download="${escapeText(file.name.replace(/\.mp3$/i, ""))}-acapella.wav">Скачать акапеллу</a></div>`;
-      stemsBox.hidden = false;
-      await analyzeReference(stems.vocalsUrl, file.name, container);
+      let audioFile = file;
+      if (isVideoFile(file)) {
+        const extractedAudio = await extractAudioTrack(file, status);
+        const extractedType = extractedAudio.type || "audio/webm";
+        const extractedExtension = extractedType.includes("ogg") ? ".ogg" : ".webm";
+        audioFile = new File([extractedAudio], file.name.replace(/\.mp4$/i, extractedExtension), { type: extractedType });
+      }
+      await separateAudioFile(audioFile, file.name, container, status, stemsBox);
     } catch (error) {
       status.textContent = `Не удалось разобрать файл: ${error.message || "проверь формат аудио и подключение к интернету"}`;
     } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function separateAudioFile(audioFile, sourceName, container, status, stemsBox) {
+    if (importedAudioUrl) URL.revokeObjectURL(importedAudioUrl);
+    importedAudioUrl = URL.createObjectURL(audioFile);
+    status.textContent = "Загружаю модель разделения… При первом запуске это может занять несколько минут.";
+    const stems = await window.VQ2Separator.separate(importedAudioUrl, (progress) => {
+      if (progress.stage === "loading-model") status.textContent = "Загружаю модель разделения вокала…";
+      else if (progress.stage === "demixing") status.textContent = `Разделяю дорожки · обработан фрагмент ${progress.chunk || 1} из ${progress.totalChunks || "…"}`;
+      else status.textContent = "Сохраняю вокал и инструментал…";
+    });
+    const baseName = sourceName.replace(/\.[^.]+$/, "");
+    stemsBox.innerHTML = `<div><strong>Инструментал</strong><audio controls preload="metadata" src="${stems.instrumentalUrl}"></audio><a class="recorder-download" href="${stems.instrumentalUrl}" download="${escapeText(baseName)}-instrumental.wav">Скачать инструментал</a></div><div><strong>Акапелла</strong><audio controls preload="metadata" src="${stems.vocalsUrl}"></audio><a class="recorder-download" href="${stems.vocalsUrl}" download="${escapeText(baseName)}-acapella.wav">Скачать акапеллу</a></div>`;
+    stemsBox.hidden = false;
+    await analyzeReference(stems.vocalsUrl, sourceName, container);
+  }
+
+  async function downloadYoutubeAndSeparate(container) {
+    const input = container.querySelector("[data-youtube-url]");
+    const button = container.querySelector("[data-youtube-start]");
+    const cancel = container.querySelector("[data-youtube-cancel]");
+    const status = container.querySelector("[data-youtube-status]");
+    const stemsBox = container.querySelector("[data-reference-stems]");
+    const url = input?.value?.trim();
+    if (!url) {
+      status.textContent = "Вставь ссылку на свой ролик YouTube.";
+      input?.focus();
+      return;
+    }
+    if (!window.VQ2Youtube) {
+      status.textContent = "Загрузчик не подключён. Перезапусти Vocal Quest 2 после установки обновления.";
+      return;
+    }
+
+    button.disabled = true;
+    cancel.hidden = false;
+    stemsBox.hidden = true;
+    let removeProgress = () => {};
+    try {
+      removeProgress = window.VQ2Youtube.onProgress((progress) => {
+        status.textContent = progress.message;
+        if (progress.stage === "saving" || progress.stage === "separate") cancel.hidden = true;
+      });
+      const result = await window.VQ2Youtube.downloadMp3(url);
+      removeProgress();
+      removeProgress = () => {};
+      cancel.hidden = true;
+      const audioFile = new File([result.audio], result.fileName, { type: "audio/mpeg" });
+      status.textContent = `MP3 сохранён в «Загрузки\\Vocal Quest 2» · ${result.fileName}. Запускаю разделение…`;
+      await separateAudioFile(audioFile, result.fileName, container, status, stemsBox);
+    } catch (error) {
+      status.textContent = `Не удалось скачать или разобрать ролик: ${error.message || "проверь ссылку и подключение к интернету"}`;
+    } finally {
+      removeProgress();
+      cancel.hidden = true;
       button.disabled = false;
     }
   }
@@ -655,12 +800,25 @@
     input.addEventListener("change", () => {
       const file = input.files?.[0];
       container.querySelector("[data-reference-filename]").textContent = file ? file.name : "Файл не выбран";
-      container.querySelector("[data-reference-separate]").disabled = !file;
-      container.querySelector("[data-reference-status]").textContent = file ? `Выбран файл · ${(file.size / 1024 / 1024).toFixed(1)} МБ` : "Для первого разделения потребуется загрузить модель; аудио обрабатывается на этом компьютере.";
+      const button = container.querySelector("[data-reference-separate]");
+      button.disabled = !file;
+      button.textContent = file && isVideoFile(file) ? "Извлечь аудио и разделить" : "Выделить вокал и инструментал";
+      container.querySelector("[data-reference-status]").textContent = file
+        ? `${isVideoFile(file) ? "Выбрано видео" : "Выбран аудиофайл"} · ${(file.size / 1024 / 1024).toFixed(1)} МБ`
+        : "Выгрузи свой ролик через YouTube Studio и выбери полученный MP4. Файл обрабатывается на этом компьютере.";
     });
   }
 
   function handleClick(event, container) {
+    if (event.target.closest("[data-youtube-start]")) {
+      void downloadYoutubeAndSeparate(container);
+      return true;
+    }
+    if (event.target.closest("[data-youtube-cancel]")) {
+      void window.VQ2Youtube?.cancelDownload();
+      container.querySelector("[data-youtube-status]").textContent = "Останавливаю загрузку…";
+      return true;
+    }
     const noteRow = event.target.closest("[data-recorder-seek]");
     if (noteRow) {
       const recording = noteRow.dataset.recorderSide === "reference" ? reference : run;
@@ -672,7 +830,7 @@
     if (chart && chartRecording?.finished) {
       const bounds = chart.getBoundingClientRect();
       const viewX = (event.clientX - bounds.left) / bounds.width * Number(chart.dataset.svgWidth);
-      const ratio = Math.max(0, Math.min(1, (viewX - 80) / Number(chart.dataset.plotWidth)));
+      const ratio = Math.max(0, Math.min(1, viewX / Number(chart.dataset.plotWidth)));
       const from = Number(chart.dataset.chartFrom);
       const to = Number(chart.dataset.chartTo);
       const time = from + ratio * (to - from);
