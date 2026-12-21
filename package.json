@@ -15,7 +15,7 @@
     "allowMissingDependencies": true,
     "npmRebuild": false,
     "directories": {
-      "output": "release-v17"
+      "output": "release-v32"
     },
     "files": [
       "index.html",
@@ -25,11 +25,14 @@
       "progress.js",
       "ear-training.js",
       "practice.js",
+      "audio-editor.js",
       "recorder.js",
       "separation.bundle.js",
       "main.cjs",
       "preload.cjs",
       "youtube-downloader.cjs",
+      "reference-history.cjs",
+      "own-recording-history.cjs",
       "THIRD_PARTY_NOTICES.md",
       "assets/vocal-quest-icon.ico"
     ],

@@ -248,12 +248,12 @@ async function ensureYtDlp(job) {
   }
   if (currentVersion && currentVersion === latestVersion) return target;
 
-  sendProgress(job, "Скачиваю yt-dlp с официального GitHub…");
+  sendProgress(job, "Скачиваю yt-dlp с официального GitHub…", "setup-ytdlp", 0);
   const temporary = `${target}.tmp`;
   try {
     await downloadFile(YTDLP_URL, temporary, {
       maxBytes: 100_000_000,
-      onProgress: (percent) => sendProgress(job, `Скачиваю yt-dlp · ${percent}%`, "setup", percent),
+      onProgress: (percent) => sendProgress(job, `Скачиваю yt-dlp · ${percent}%`, "setup-ytdlp", percent),
       shouldCancel: () => job.cancelled,
     });
     await verifyChecksum(temporary, YTDLP_SUMS_URL, YTDLP_NAME);
@@ -277,18 +277,18 @@ async function ensureFfmpeg(job) {
     // Install both tools from one checksum-verified upstream archive.
   }
 
-  sendProgress(job, "Первый запуск: скачиваю FFmpeg (около 200 МБ)…");
+  sendProgress(job, "Первый запуск: скачиваю FFmpeg (около 200 МБ)…", "setup-ffmpeg", 0);
   const temporaryDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "vq2-ffmpeg-"));
   const archivePath = path.join(temporaryDir, FFMPEG_ARCHIVE);
   const unpackedPath = path.join(temporaryDir, "unpacked");
   try {
     await downloadFile(FFMPEG_URL, archivePath, {
       maxBytes: 300_000_000,
-      onProgress: (percent) => sendProgress(job, `Скачиваю FFmpeg · ${percent}%`, "setup", percent),
+      onProgress: (percent) => sendProgress(job, `Скачиваю FFmpeg · ${percent}%`, "setup-ffmpeg", percent),
       shouldCancel: () => job.cancelled,
     });
     await verifyChecksum(archivePath, FFMPEG_SUMS_URL, FFMPEG_ARCHIVE);
-    sendProgress(job, "Распаковываю FFmpeg и ffprobe…");
+    sendProgress(job, "Распаковываю FFmpeg и ffprobe…", "setup-ffmpeg", 100);
     await extractZip(archivePath, unpackedPath);
     const foundFfmpeg = await findFile(unpackedPath, "ffmpeg.exe");
     const foundFfprobe = await findFile(unpackedPath, "ffprobe.exe");
@@ -314,14 +314,14 @@ async function ensureNode(job) {
     // Install a pinned Node.js runtime required by current yt-dlp YouTube support.
   }
 
-  sendProgress(job, `Первый запуск: скачиваю Node.js ${NODE_VERSION} для YouTube…`);
+  sendProgress(job, `Первый запуск: скачиваю Node.js ${NODE_VERSION} для YouTube…`, "setup-node", 0);
   const temporaryDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "vq2-node-"));
   const archivePath = path.join(temporaryDir, NODE_ARCHIVE);
   const unpackedPath = path.join(temporaryDir, "unpacked");
   try {
     await downloadFile(NODE_URL, archivePath, {
       maxBytes: 120_000_000,
-      onProgress: (percent) => sendProgress(job, `Скачиваю Node.js · ${percent}%`, "setup", percent),
+      onProgress: (percent) => sendProgress(job, `Скачиваю Node.js · ${percent}%`, "setup-node", percent),
       shouldCancel: () => job.cancelled,
     });
     await verifyChecksum(archivePath, NODE_SUMS_URL, NODE_ARCHIVE);

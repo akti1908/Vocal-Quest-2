@@ -5,8 +5,25 @@
   const chartSeconds = 30;
   let run = null;
   let reference = null;
+  let referenceHistory = [];
+  let ownRecordingHistory = [];
+  let ownHistoryLoadPromise = null;
+  let ownHistoryLoaded = false;
+  let ownHistoryLoadError = "";
+  let ownHistorySelectionRequest = 0;
+  let activeReferenceId = "";
+  let historyLoadPromise = null;
+  let historyLoaded = false;
+  let historyLoadError = "";
+  let historySelectionRequest = 0;
   let importedAudioUrl = "";
+  let comparisonOffset = 0;
+  let comparisonClips = { referenceId: "", ownId: "", referenceStart: 0, referenceEnd: 0, ownStart: 0, ownEnd: 0 };
+  let comparisonVolumes = { reference: 1, own: 1 };
+  let comparisonPlayback = null;
+  let comparisonPlaybackRequest = 0;
   let permissionRequest = 0;
+  let homePitchMeter = null;
 
   const midiName = (midi) => `${noteNames[((midi % 12) + 12) % 12]} ${Math.floor(midi / 12) - 1}`;
   const frequencyToMidi = (hz) => Math.round(69 + 12 * Math.log2(hz / 440));
@@ -18,14 +35,115 @@
     return `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
   };
 
+  function setYoutubeProgress(container, message, percent, reset = false) {
+    const status = container.querySelector("[data-youtube-status]");
+    const wrap = container.querySelector("[data-youtube-progress-wrap]");
+    const progressBar = container.querySelector("[data-youtube-progress]");
+    const valueLabel = container.querySelector("[data-youtube-progress-value]");
+    if (!status) return;
+    if (reset) container.dataset.youtubeProgress = "0";
+    const previous = Number(container.dataset.youtubeProgress) || 0;
+    const value = Math.max(previous, Math.min(100, Math.round(percent || 0)));
+    container.dataset.youtubeProgress = String(value);
+    status.textContent = `${message} · ${value}%`;
+    if (wrap) wrap.hidden = false;
+    if (progressBar) progressBar.value = value;
+    if (valueLabel) valueLabel.textContent = `${value}%`;
+  }
+
+  function estimateWorkflowProgress(progress) {
+    const fraction = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+    if (progress.stage === "setup-ytdlp") return 2 + fraction * 0.04;
+    if (progress.stage === "setup-ffmpeg") return 6 + fraction * 0.11;
+    if (progress.stage === "setup-node") return 17 + fraction * 0.06;
+    if (progress.stage === "setup") return 2;
+    if (progress.stage === "download") return 23 + fraction * 0.31;
+    if (progress.stage === "retry") return 28;
+    if (progress.stage === "convert") return 56;
+    if (progress.stage === "saving") return 60;
+    if (progress.stage === "separate") return 63;
+    return Number(progress.percent) || 0;
+  }
+
   function getMicrophoneConstraints() {
     return { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } };
+  }
+
+  function stopHomePitchMeter() {
+    const meter = homePitchMeter;
+    homePitchMeter = null;
+    if (!meter) return;
+    if (meter.timer) window.clearInterval(meter.timer);
+    meter.stream?.getTracks().forEach((track) => track.stop());
+    meter.audio?.close().catch(() => {});
+  }
+
+  async function mountHomePitchMeter(container) {
+    stopHomePitchMeter();
+    const noteLabel = container.querySelector("[data-home-pitch-note]");
+    const hzLabel = container.querySelector("[data-home-pitch-hz]");
+    const status = container.querySelector("[data-home-pitch-status]");
+    if (!noteLabel || !hzLabel || !status) return;
+
+    const meter = { container, stream: null, audio: null, analyser: null, timer: null, pitchWindow: [], silentFrames: 0 };
+    homePitchMeter = meter;
+    status.textContent = "Подключаю микрофон…";
+    noteLabel.textContent = "—";
+    hzLabel.textContent = "— Гц";
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("Микрофон недоступен в этой версии приложения.");
+      const stream = await navigator.mediaDevices.getUserMedia(getMicrophoneConstraints());
+      if (homePitchMeter !== meter || !container.contains(noteLabel)) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) throw new Error("Анализ микрофона недоступен.");
+      meter.stream = stream;
+      meter.audio = new AudioContextClass();
+      await meter.audio.resume();
+      if (homePitchMeter !== meter) return;
+      const source = meter.audio.createMediaStreamSource(stream);
+      meter.analyser = meter.audio.createAnalyser();
+      meter.analyser.fftSize = 4096;
+      meter.analyser.smoothingTimeConstant = 0;
+      source.connect(meter.analyser);
+      status.textContent = "Микрофон активен";
+      meter.timer = window.setInterval(() => {
+        if (homePitchMeter !== meter || !meter.analyser) return;
+        const buffer = new Float32Array(meter.analyser.fftSize);
+        meter.analyser.getFloatTimeDomainData(buffer);
+        const { rms, pitch } = detectPitch(buffer, meter.audio.sampleRate);
+        if (pitch && rms >= 0.012) {
+          meter.pitchWindow.push(pitch);
+          if (meter.pitchWindow.length > 5) meter.pitchWindow.shift();
+          meter.silentFrames = 0;
+          const sorted = [...meter.pitchWindow].sort((a, b) => a - b);
+          const hz = sorted[Math.floor(sorted.length / 2)];
+          noteLabel.textContent = midiName(frequencyToMidi(hz));
+          hzLabel.textContent = `${hz.toFixed(1)} Гц`;
+        } else {
+          meter.silentFrames += 1;
+          if (meter.silentFrames >= 3) {
+            meter.pitchWindow = [];
+            noteLabel.textContent = "—";
+            hzLabel.textContent = "— Гц";
+          }
+        }
+      }, 120);
+    } catch (error) {
+      if (homePitchMeter !== meter) return;
+      stopHomePitchMeter();
+      status.textContent = error.name === "NotAllowedError"
+        ? "Нет доступа к микрофону. Проверь разрешение в Windows."
+        : error.message || "Не удалось подключить микрофон.";
+    }
   }
 
   function render() {
     return `
       <section class="recorder-screen" data-recorder-screen aria-label="Диктофон с анализом нот">
-        <p class="theory-intro recorder-intro">Записывай напетую мелодию: график показывает высоту и частоту основной ноты в герцах, а после остановки здесь появятся ноты с временем начала и длительностью. Нажми на ноту в таблице или её участок на графике, чтобы начать воспроизведение с этого момента; запись продолжится до конца. Обработка микрофона выполняется локально на компьютере.</p>
         <div class="recorder-toolbar">
           <div class="recorder-actions">
             <button class="primary-button" type="button" data-recorder-start>● Начать запись</button>
@@ -34,38 +152,77 @@
           </div>
           <span class="recorder-status" data-recorder-status role="status" aria-live="polite">Готово к записи</span>
         </div>
-        <div class="recorder-playback" data-recorder-playback></div>
-
+        <details class="recorder-own-history" data-own-history>
+          <summary data-own-history-summary>История моих записей · загружаю…</summary>
+          <div class="recorder-own-history-content">
+            <div class="recorder-own-history-actions"><button class="secondary-button" type="button" data-own-select-all>Выбрать все</button><button class="secondary-button" type="button" data-own-delete-selected disabled>Удалить выбранные · <span data-own-selected-count>0</span></button></div>
+            <div class="recorder-own-history-list" data-own-history-list><p class="recorder-empty-analysis">Загружаю историю записей…</p></div>
+          </div>
+        </details>
+        <details class="recorder-hints">
+          <summary>Подсказки</summary>
+          <div class="recorder-hints-content">
+            <section><h3>Запись</h3><p>Начни запись, спой в микрофон и останови её, когда закончишь. Обработка микрофона выполняется локально на компьютере. Нота и график показывают основную высоту звука. После записи появятся ноты с временем начала и длительностью; нажми на строку или график, чтобы прослушать этот момент. Запись сохраняется в историю, где её можно открыть снова или удалить.</p></section>
+            <section><h3>YouTube и история</h3><p>Вставь ссылку на доступный без авторизации ролик. Приложение сохранит MP3 в папку «Загрузки» и начнёт разделение на вокал и инструментал. При первом запуске автоматически загружаются yt-dlp, FFmpeg и Node.js. Выбери обработанную песню в истории, чтобы восстановить её графики и дорожки.</p></section>
+            <section><h3>Графики и сравнение</h3><p>Вертикальная ось графика показывает высоту ноты в герцах, горизонтальная — время. Нажми на график или ноту, чтобы прослушать дорожку с выбранного места. На совмещённом графике можно передвинуть свою партию ползунком и слушать обе дорожки вместе. Нота считается совпавшей, если разница высоты не больше 50 центов.</p></section>
+          </div>
+        </details>
         <section class="youtube-import recorder-panel">
-          <div class="recorder-panel-heading"><div><span class="eyebrow">Твой ролик</span><h2>Скачать аудио с YouTube</h2><p>Вставь ссылку на свой ролик, доступный без авторизации: Vocal Quest 2 сохранит MP3 в папку «Загрузки» и сразу начнёт разделение. Приватные видео можно выгрузить через YouTube Studio и импортировать ниже.</p></div></div>
+          <div class="recorder-panel-heading"><div><span class="eyebrow">Твой ролик</span><h2>Скачать аудио с YouTube</h2></div></div>
           <div class="youtube-import-controls"><label for="youtube-url">Ссылка на YouTube</label><div><input id="youtube-url" type="url" data-youtube-url placeholder="https://www.youtube.com/watch?v=…" autocomplete="url"><button class="primary-button" type="button" data-youtube-start>Скачать MP3 и разделить</button><button class="secondary-button" type="button" data-youtube-cancel hidden>Отменить</button></div></div>
-          <p class="reference-status" data-youtube-status role="status" aria-live="polite">При первом запуске загрузятся yt-dlp, FFmpeg и Node.js с официальных сайтов; это может занять несколько минут.</p>
-        </section>
-
-        <section class="reference-import recorder-panel">
-          <div class="recorder-panel-heading"><div><span class="eyebrow">Эталонная запись</span><h2>Разобрать песню или видео</h2><p>Выбери аудиофайл или MP4, выгруженный из YouTube Studio. Для видео приложение сначала извлечёт аудиодорожку, затем выделит вокал и инструментал.</p></div></div>
-          <div class="reference-import-controls"><label class="primary-button reference-file-label">Выбрать аудио или MP4<input type="file" data-reference-file accept="audio/*,video/mp4,.mp3,.mp4,.wav,.m4a" hidden></label><span data-reference-filename>Файл не выбран</span><button class="primary-button" type="button" data-reference-separate disabled>Извлечь аудио и разделить</button></div>
-          <p class="reference-status" data-reference-status role="status" aria-live="polite">Выгрузи свой ролик через YouTube Studio и выбери полученный MP4. Файл обрабатывается на этом компьютере.</p>
+          <div class="recorder-history" data-reference-history-wrap><label for="recorder-reference-history" data-reference-history-label>История обработанных песен</label><select id="recorder-reference-history" data-reference-history disabled><option value="">Загружаю сохранённые обработки…</option></select></div>
+          <p class="reference-status" data-youtube-status role="status" aria-live="polite">Готово к загрузке.</p>
+          <div class="youtube-progress" data-youtube-progress-wrap hidden><progress max="100" value="0" data-youtube-progress></progress><span data-youtube-progress-value>0%</span></div>
           <div class="reference-stems" data-reference-stems hidden></div>
+          <p class="reference-status" data-reference-status role="status" aria-live="polite">Эталон не выбран.</p>
         </section>
 
         <div class="recorder-live-card">
           <div><span class="eyebrow">Сейчас звучит</span><div class="recorder-live-note" data-recorder-note>—</div><span class="recorder-live-hz" data-recorder-hz>— Гц</span></div>
-          <div class="recorder-live-meta"><span data-recorder-clock>00:00</span><small data-recorder-confidence>Нота появится, когда микрофон услышит устойчивый звук</small></div>
+          <div class="recorder-live-meta"><span data-recorder-clock>00:00</span><small data-recorder-confidence>Нет ноты</small></div>
         </div>
 
         <section class="recorder-comparison" aria-label="Сравнение моей записи и эталонной вокальной дорожки">
           <div class="recorder-comparison-column" data-compare-side="own">
             <h2 class="recorder-comparison-title">Моя запись</h2>
-            <section class="recorder-panel" aria-labelledby="recorder-chart-title"><div class="recorder-panel-heading"><div><span class="eyebrow">Высота, не громкость</span><h2 id="recorder-chart-title">График нот и частоты</h2></div><span class="recorder-chart-key"><i></i> основная частота</span></div><div class="recorder-chart" data-recorder-chart></div><p class="recorder-chart-caption">Вертикальная ось — высота ноты по герцам; горизонтальная — время записи.</p></section>
+            <div class="reference-vocal-player recorder-own-player" data-recorder-playback><p class="recorder-empty-analysis">Запись пока отсутствует.</p></div>
+            <section class="recorder-panel" aria-labelledby="recorder-chart-title"><div class="recorder-panel-heading"><div><span class="eyebrow">Высота, не громкость</span><h2 id="recorder-chart-title">График нот и частоты</h2></div><span class="recorder-chart-key"><i></i> основная частота</span></div><div class="recorder-chart" data-recorder-chart></div></section>
             <section class="recorder-panel recorder-analysis" aria-labelledby="recorder-analysis-title"><div class="recorder-panel-heading"><div><span class="eyebrow">Разбор записи</span><h2 id="recorder-analysis-title">Ноты по времени</h2></div><span class="recorder-note-count" data-recorder-count>0 нот</span></div><div class="recorder-table-wrap" data-recorder-table></div></section>
           </div>
           <div class="recorder-comparison-column" data-compare-side="reference">
             <h2 class="recorder-comparison-title">Эталонная акапелла</h2>
-            <div class="reference-vocal-player" data-reference-vocal-player><p class="recorder-empty-analysis">Добавь MP3, чтобы построить график эталонной вокальной партии.</p></div>
-            <section class="recorder-panel" aria-labelledby="reference-chart-title"><div class="recorder-panel-heading"><div><span class="eyebrow">Высота вокальной дорожки</span><h2 id="reference-chart-title">График нот и частоты</h2></div><span class="recorder-chart-key"><i></i> основная частота</span></div><div class="recorder-chart" data-reference-chart></div><p class="recorder-chart-caption">Нажми на ноту в таблице или график, чтобы начать проигрывание акапеллы с этого момента.</p></section>
-            <section class="recorder-panel recorder-analysis" aria-labelledby="reference-analysis-title"><div class="recorder-panel-heading"><div><span class="eyebrow">Разбор эталона</span><h2 id="reference-analysis-title">Ноты по времени</h2></div><span class="recorder-note-count" data-reference-count>0 нот</span></div><div class="recorder-table-wrap" data-reference-table><p class="recorder-empty-analysis">Разбор появится после обработки MP3.</p></div></section>
+            <div class="reference-vocal-player" data-reference-vocal-player><p class="recorder-empty-analysis">Эталонная акапелла не выбрана.</p></div>
+            <section class="recorder-panel" aria-labelledby="reference-chart-title"><div class="recorder-panel-heading"><div><span class="eyebrow">Высота вокальной дорожки</span><h2 id="reference-chart-title">График нот и частоты</h2></div><span class="recorder-chart-key"><i></i> основная частота</span></div><div class="recorder-chart" data-reference-chart></div></section>
+            <section class="recorder-panel recorder-analysis" aria-labelledby="reference-analysis-title"><div class="recorder-panel-heading"><div><span class="eyebrow">Разбор эталона</span><h2 id="reference-analysis-title">Ноты по времени</h2></div><span class="recorder-note-count" data-reference-count>0 нот</span></div><div class="recorder-table-wrap" data-reference-table><p class="recorder-empty-analysis">Нет данных.</p></div></section>
           </div>
+        </section>
+
+        <section class="recorder-overlay-panel recorder-panel" aria-labelledby="recorder-overlay-title">
+          <div class="recorder-panel-heading"><div><span class="eyebrow">Сравнение партий</span><h2 id="recorder-overlay-title">Совмещённый график нот</h2></div></div>
+          <div class="recorder-overlay-toolbar">
+            <div class="recorder-overlay-legend"><span><i class="recorder-overlay-swatch reference"></i> Эталонная акапелла</span><span><i class="recorder-overlay-swatch own"></i> Моя запись</span></div>
+            <div class="recorder-comparison-transport"><button class="primary-button" type="button" data-comparison-play disabled>▶ Слушать фрагменты</button><button class="secondary-button" type="button" data-comparison-stop disabled>■ Остановить</button></div>
+          </div>
+          <div class="recorder-clip-controls" aria-label="Выбор фрагментов для сравнения">
+            <fieldset class="recorder-clip-row"><legend>Фрагмент эталонной акапеллы</legend><label>От <input type="number" min="0" step="0.01" value="0" data-comparison-clip-start="reference" disabled> с</label><label>До <input type="number" min="0.01" step="0.01" value="0" data-comparison-clip-end="reference" disabled> с</label><output data-comparison-clip-duration="reference">—</output><button class="secondary-button" type="button" data-comparison-clip-reset="reference" disabled>Вся запись</button></fieldset>
+            <fieldset class="recorder-clip-row"><legend>Фрагмент моей записи</legend><label>От <input type="number" min="0" step="0.01" value="0" data-comparison-clip-start="own" disabled> с</label><label>До <input type="number" min="0.01" step="0.01" value="0" data-comparison-clip-end="own" disabled> с</label><output data-comparison-clip-duration="own">—</output><button class="secondary-button" type="button" data-comparison-clip-reset="own" disabled>Вся запись</button></fieldset>
+          </div>
+          <div class="recorder-comparison-volumes" aria-label="Громкость дорожек">
+            <label><span>Громкость эталона</span><input type="range" min="0" max="100" value="100" data-comparison-volume="reference" disabled><output data-comparison-volume-value="reference">100%</output></label>
+            <label><span>Громкость моей записи</span><input type="range" min="0" max="100" value="100" data-comparison-volume="own" disabled><output data-comparison-volume-value="own">100%</output></label>
+          </div>
+          <div class="recorder-alignment">
+            <label for="recorder-alignment-offset">Сдвиг моей записи относительно эталона</label>
+            <div class="recorder-alignment-controls"><button class="secondary-button" type="button" data-alignment-step="-0.1" aria-label="Сдвинуть мою запись влево на 0,1 секунды" disabled>−0,1 с</button><input id="recorder-alignment-offset" type="range" min="0" max="1000" step="1" value="500" data-comparison-offset disabled><button class="secondary-button" type="button" data-alignment-step="0.1" aria-label="Сдвинуть мою запись вправо на 0,1 секунды" disabled>+0,1 с</button><output data-comparison-offset-value>0,0 с</output><button class="secondary-button" type="button" data-alignment-reset disabled>Сбросить</button></div>
+          </div>
+          <div class="recorder-overlay-chart" data-comparison-chart></div>
+          <p class="reference-status" data-comparison-status role="status" aria-live="polite">Нет данных для сравнения.</p>
+        </section>
+
+        <section class="recorder-note-comparison recorder-panel" aria-labelledby="recorder-note-comparison-title">
+          <div class="recorder-panel-heading"><div><span class="eyebrow">Итоговое сопоставление</span><h2 id="recorder-note-comparison-title">Какие ноты совпали</h2></div></div>
+          <div class="recorder-match-summary" data-note-comparison-summary></div>
+          <div class="recorder-table-wrap" data-note-comparison-table><p class="recorder-empty-analysis">Нет данных для сравнения.</p></div>
         </section>
       </section>
     `;
@@ -191,7 +348,7 @@
       const x = xPosition(time, from, to, plotWidth);
       timeTicks.push(`<g class="recorder-x-tick"><line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${height}"/><text x="${x.toFixed(1)}" y="${height + 22}" text-anchor="middle">${formatTime(time)}</text></g>`);
     }
-    const empty = recording.samples.some((sample) => sample.hz !== null) ? "" : `<text class="recorder-chart-empty" x="${plotWidth / 2}" y="${height / 2}" text-anchor="middle">${recording.recording ? "Напой устойчивую ноту — частота появится здесь" : "Начни запись, чтобы построить график"}</text>`;
+    const empty = recording.samples.some((sample) => sample.hz !== null) ? "" : `<text class="recorder-chart-empty" x="${plotWidth / 2}" y="${height / 2}" text-anchor="middle">Нет данных</text>`;
 
     return `<div class="recorder-chart-axis" aria-hidden="true"><svg viewBox="0 0 80 310" width="80" height="310"><g transform="translate(0 12)">${noteTicks.join("")}</g></svg></div><div class="recorder-chart-scroller"><svg class="recorder-svg ${recording.finished ? "is-playable" : ""}" viewBox="0 0 ${plotWidth} 310" style="width:${plotWidth}px" data-svg-width="${plotWidth}" data-plot-width="${plotWidth}" data-chart-from="${from}" data-chart-to="${to}" role="img" aria-label="График высоты нот по времени в герцах. Нажми на участок ноты, чтобы воспроизвести запись с её начала"><g transform="translate(0 12)">${plotGridLines.join("")}${timeTicks.join("")}${paths}${playhead}</g>${empty}<text class="recorder-x-label" x="${plotWidth / 2}" y="304" text-anchor="middle">Время от начала записи</text></svg></div>`;
   }
@@ -212,7 +369,7 @@
 
   function noteTableMarkup(recording) {
     const segments = liveSegments(recording);
-    if (!segments.length) return `<p class="recorder-empty-analysis">${recording.recording ? "Пойте или напевайте мелодию. Устойчивые ноты появятся здесь." : "После записи здесь появятся ноты и их длительность."}</p>`;
+    if (!segments.length) return `<p class="recorder-empty-analysis">Нет нот.</p>`;
     return `<table class="recorder-table"><thead><tr><th>Нота</th><th>Начало</th><th>Конец</th><th>Длительность</th><th>Частота</th></tr></thead><tbody>${segments.map((segment, index) => {
       const duration = Math.max(0, segment.end - segment.start);
       const seek = recording.finished && !segment.live ? `data-recorder-seek="${index}" data-recorder-side="${recording.side || "own"}" tabindex="0" role="button" aria-label="Воспроизвести запись начиная с ноты ${midiName(segment.midi)}, ${segment.start.toFixed(2)} секунды"` : "";
@@ -224,9 +381,23 @@
     const container = recording.container;
     if (!container?.querySelector("[data-recorder-screen]")) return;
     const index = recording.notes.findIndex((segment) => time >= segment.start && time <= segment.end);
-    container.querySelectorAll(`[data-recorder-side="${recording.side || "own"}"]`).forEach((row) => {
+    const side = recording.side || "own";
+    const rows = container.querySelectorAll(`[data-recorder-side="${side}"][data-recorder-seek]`);
+    rows.forEach((row) => {
       row.classList.toggle("is-playing", Number(row.dataset.recorderSeek) === index && index >= 0);
+      if (Number(row.dataset.recorderSeek) === index && index >= 0) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
     });
+    const activeRow = index >= 0 ? container.querySelector(`[data-recorder-side="${side}"][data-recorder-seek="${index}"]`) : null;
+    if (index >= 0 && recording.highlightedNoteIndex !== index && activeRow) {
+      const tableWrap = activeRow.closest(".recorder-table-wrap");
+      if (tableWrap) {
+        const rowTop = activeRow.getBoundingClientRect().top - tableWrap.getBoundingClientRect().top + tableWrap.scrollTop;
+        const nextTop = Math.max(0, rowTop - (tableWrap.clientHeight - activeRow.offsetHeight) / 2);
+        tableWrap.scrollTo({ top: nextTop, behavior: "smooth" });
+      }
+    }
+    recording.highlightedNoteIndex = index;
     const svg = container.querySelector(recording.side === "reference" ? "[data-reference-chart] .recorder-svg" : "[data-recorder-chart] .recorder-svg");
     const playhead = svg?.querySelector("[data-recorder-playhead]");
     if (!svg || !playhead) return;
@@ -278,6 +449,175 @@
     }
   }
 
+  function updateOwnHistorySelectionControls(container) {
+    const checkboxes = [...container.querySelectorAll("[data-own-history-check]")];
+    const selected = checkboxes.filter((checkbox) => checkbox.checked).length;
+    const count = container.querySelector("[data-own-selected-count]");
+    const deleteButton = container.querySelector("[data-own-delete-selected]");
+    const selectAllButton = container.querySelector("[data-own-select-all]");
+    if (count) count.textContent = String(selected);
+    if (deleteButton) deleteButton.disabled = selected === 0;
+    if (selectAllButton) selectAllButton.textContent = checkboxes.length > 0 && selected === checkboxes.length ? "Снять выбор" : "Выбрать все";
+  }
+
+  function refreshOwnHistory(container) {
+    const summary = container.querySelector("[data-own-history-summary]");
+    const list = container.querySelector("[data-own-history-list]");
+    if (!summary || !list) return;
+    summary.textContent = `История моих записей · ${ownHistoryLoaded ? ownRecordingHistory.length : "…"}`;
+    if (!ownHistoryLoaded) {
+      list.innerHTML = `<p class="recorder-empty-analysis">${escapeText(ownHistoryLoadError || "Загружаю историю записей…")}</p>`;
+    } else if (!ownRecordingHistory.length) {
+      list.innerHTML = `<p class="recorder-empty-analysis">Пока нет сохранённых записей.</p>`;
+    } else {
+      list.innerHTML = ownRecordingHistory.map((entry) => {
+        const date = new Date(entry.createdAt);
+        const dateLabel = Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
+        const noteCount = Number(entry.noteCount) || 0;
+        const noteLabel = noteCount % 10 === 1 && noteCount % 100 !== 11 ? "нота" : noteCount % 10 >= 2 && noteCount % 10 <= 4 && !(noteCount % 100 >= 12 && noteCount % 100 <= 14) ? "ноты" : "нот";
+        const current = run?.id === entry.id;
+        return `<div class="recorder-own-history-row ${current ? "is-current" : ""}"><label class="recorder-own-history-check"><input type="checkbox" data-own-history-check value="${escapeText(entry.id)}" aria-label="Выбрать запись ${escapeText(entry.name)}"><span class="recorder-own-history-meta"><strong>${escapeText(entry.name)}</strong><small>${escapeText(dateLabel)} · ${formatTime(entry.elapsed)} · ${noteCount} ${noteLabel}</small></span></label><div class="recorder-own-history-row-actions"><button class="secondary-button" type="button" data-own-history-open="${escapeText(entry.id)}">${current ? "Открыта" : "Показать"}</button><button class="secondary-button recorder-history-delete" type="button" data-own-history-delete="${escapeText(entry.id)}" aria-label="Удалить запись ${escapeText(entry.name)}">Удалить</button></div></div>`;
+      }).join("");
+    }
+    updateOwnHistorySelectionControls(container);
+  }
+
+  async function loadOwnRecordingHistory(container) {
+    if (!window.VQ2OwnRecordings) {
+      ownHistoryLoaded = true;
+      ownHistoryLoadError = "История доступна после установки новой версии приложения.";
+      refreshOwnHistory(container);
+      return;
+    }
+    if (ownHistoryLoaded) {
+      refreshOwnHistory(container);
+      return;
+    }
+    if (!ownHistoryLoadPromise) {
+      ownHistoryLoadPromise = window.VQ2OwnRecordings.list()
+        .then((records) => {
+          ownRecordingHistory = Array.isArray(records) ? records : [];
+          ownHistoryLoaded = true;
+          ownHistoryLoadError = "";
+        })
+        .catch((error) => {
+          ownHistoryLoaded = true;
+          ownHistoryLoadError = `Не удалось загрузить историю: ${error.message || "ошибка чтения"}`;
+          ownRecordingHistory = [];
+        })
+        .finally(() => { ownHistoryLoadPromise = null; });
+    }
+    await ownHistoryLoadPromise;
+    refreshOwnHistory(container);
+  }
+
+  async function persistOwnRecording(recording, audioBlob) {
+    try {
+      await loadOwnRecordingHistory(recording.container);
+      const audio = new Uint8Array(await audioBlob.arrayBuffer());
+      const saved = await window.VQ2OwnRecordings.save({
+        id: recording.id,
+        name: recording.name,
+        createdAt: recording.createdAt,
+        elapsed: recording.elapsed,
+        mimeType: recording.mimeType || audioBlob.type || "audio/webm",
+        samples: recording.samples,
+        notes: recording.notes,
+        audio,
+      });
+      ownRecordingHistory = [saved, ...ownRecordingHistory.filter((entry) => entry.id !== saved.id)];
+      ownHistoryLoaded = true;
+      ownHistoryLoadError = "";
+      refreshOwnHistory(recording.container);
+      if (run === recording) {
+        const status = recording.container?.querySelector("[data-recorder-status]");
+        if (status) status.textContent = "Запись сохранена в истории.";
+      }
+    } catch (error) {
+      if (run === recording) {
+        const status = recording.container?.querySelector("[data-recorder-status]");
+        if (status) status.textContent = `Не удалось сохранить запись в историю: ${error.message || "ошибка записи"}`;
+      }
+    }
+  }
+
+  async function openOwnRecording(id, container) {
+    if (!window.VQ2OwnRecordings) return;
+    if (run?.recording || run?.starting) stop(false);
+    const requestId = ++ownHistorySelectionRequest;
+    const status = container.querySelector("[data-recorder-status]");
+    if (status) status.textContent = "Загружаю запись из истории…";
+    try {
+      const saved = await window.VQ2OwnRecordings.load(id);
+      if (requestId !== ownHistorySelectionRequest) return;
+      const { audio, ...metadata } = saved;
+      run?.container?.querySelector("[data-recorder-playback] audio")?.pause();
+      if (run?.audioUrl) URL.revokeObjectURL(run.audioUrl);
+      const blob = new Blob([audio], { type: metadata.mimeType || "audio/webm" });
+      run = {
+        ...metadata,
+        container,
+        side: "own",
+        audioSelector: "[data-recorder-playback] audio",
+        audioUrl: URL.createObjectURL(blob),
+        finished: true,
+        recording: false,
+        starting: false,
+        error: "",
+        liveHz: null,
+        liveMidi: null,
+        persisted: true,
+        renderOnStop: true,
+      };
+      refreshView(run);
+      refreshOwnHistory(container);
+      if (status) status.textContent = `Открыта запись · ${run.name}`;
+    } catch (error) {
+      if (status) status.textContent = `Не удалось открыть запись: ${error.message || "ошибка чтения"}`;
+    }
+  }
+
+  function clearOwnRecordingView(container) {
+    const playback = container.querySelector("[data-recorder-playback]");
+    playback?.querySelector("audio")?.pause();
+    if (playback) playback.innerHTML = `<p class="recorder-empty-analysis">Запись пока отсутствует.</p>`;
+    const chart = container.querySelector("[data-recorder-chart]");
+    const table = container.querySelector("[data-recorder-table]");
+    if (chart) chart.innerHTML = "";
+    if (table) table.innerHTML = `<p class="recorder-empty-analysis">Нет нот.</p>`;
+    const count = container.querySelector("[data-recorder-count]");
+    if (count) count.textContent = "0 нот";
+    const note = container.querySelector("[data-recorder-note]");
+    const hz = container.querySelector("[data-recorder-hz]");
+    const clock = container.querySelector("[data-recorder-clock]");
+    const confidence = container.querySelector("[data-recorder-confidence]");
+    if (note) note.textContent = "—";
+    if (hz) hz.textContent = "— Гц";
+    if (clock) clock.textContent = "00:00";
+    if (confidence) confidence.textContent = "Нет ноты";
+  }
+
+  async function deleteOwnRecordings(ids, container) {
+    const uniqueIds = [...new Set(ids)].filter((id) => ownRecordingHistory.some((entry) => entry.id === id));
+    if (!uniqueIds.length || !window.VQ2OwnRecordings) return;
+    const status = container.querySelector("[data-recorder-status]");
+    try {
+      const deletedIds = await window.VQ2OwnRecordings.deleteMany(uniqueIds);
+      if (run?.id && deletedIds.includes(run.id)) {
+        run.container?.querySelector("[data-recorder-playback] audio")?.pause();
+        if (run.audioUrl) URL.revokeObjectURL(run.audioUrl);
+        run = null;
+        clearOwnRecordingView(container);
+      }
+      ownRecordingHistory = ownRecordingHistory.filter((entry) => !deletedIds.includes(entry.id));
+      refreshOwnHistory(container);
+      refreshComparison(container);
+      if (status) status.textContent = `Удалено записей: ${deletedIds.length}.`;
+    } catch (error) {
+      if (status) status.textContent = `Не удалось удалить записи: ${error.message || "ошибка удаления"}`;
+    }
+  }
+
   function refreshView(recording) {
     const container = recording.container;
     if (!container?.querySelector("[data-recorder-screen]")) return;
@@ -306,18 +646,23 @@
     } else {
       note.textContent = "—";
       hzLabel.textContent = "— Гц";
-      confidence.textContent = recording.recording ? "Жду устойчивую ноту" : "Нота появится, когда микрофон услышит устойчивый звук";
+      confidence.textContent = recording.recording ? "Жду ноту" : "Нет ноты";
     }
     if (status) status.textContent = recording.recording ? `Идёт запись · ${formatTime(recording.elapsed)}` : recording.starting ? "Запрашиваю доступ к микрофону…" : recording.error || (recording.finished ? `Запись завершена · ${formatTime(recording.elapsed)}` : "Готово к записи");
     container.querySelector("[data-recorder-start]").disabled = recording.recording || recording.starting;
     container.querySelector("[data-recorder-stop]").disabled = !recording.recording;
 
     const playback = container.querySelector("[data-recorder-playback]");
-    if (recording.audioUrl && playback && !playback.querySelector("audio")) {
-      playback.innerHTML = `<h2>Прослушать запись</h2><audio controls preload="metadata" src="${recording.audioUrl}"></audio>`;
+    const existingAudio = playback?.querySelector("audio");
+    const recordingKey = recording.id || recording.audioUrl;
+    if (recording.audioUrl && playback && existingAudio?.dataset.recordingKey !== recordingKey) {
+      playback.innerHTML = `<h2>${escapeText(recording.name || "Моя запись")}</h2><audio controls preload="metadata" src="${recording.audioUrl}"></audio>`;
       const audio = playback.querySelector("audio");
+      audio.dataset.recordingKey = recordingKey;
+      applyComparisonVolumes(container);
       const updateChartPosition = () => {
         highlightPlayingNote(recording, audio.currentTime);
+        updateComparisonPlayheads(container);
       };
       audio.addEventListener("timeupdate", updateChartPosition);
       audio.addEventListener("seeking", updateChartPosition);
@@ -340,6 +685,7 @@
       download.hidden = false;
       download.download = `vocal-quest-${new Date().toISOString().slice(0, 19).replaceAll(":", "-")}.webm`;
     }
+    if (recording.finished) refreshComparison(container);
   }
 
   function refreshReference(container) {
@@ -358,25 +704,625 @@
       count.textContent = `${total} ${lastTwo >= 11 && lastTwo <= 14 ? "нот" : lastOne === 1 ? "нота" : lastOne >= 2 && lastOne <= 4 ? "ноты" : "нот"}`;
       player.innerHTML = `<h3>${escapeText(reference.name)} · акапелла</h3><audio controls preload="metadata" src="${reference.audioUrl}"></audio>`;
       const audio = player.querySelector("audio");
-      const updateChartPosition = () => highlightPlayingNote(reference, audio.currentTime);
+      applyComparisonVolumes(container);
+      const updateChartPosition = () => {
+        highlightPlayingNote(reference, audio.currentTime);
+        updateComparisonPlayheads(container);
+      };
       audio.addEventListener("timeupdate", updateChartPosition);
       audio.addEventListener("seeking", updateChartPosition);
       audio.addEventListener("seeked", updateChartPosition);
     } else {
-      table.innerHTML = `<p class="recorder-empty-analysis">Разбор появится после обработки MP3.</p>`;
+      table.innerHTML = `<p class="recorder-empty-analysis">Нет эталонных нот.</p>`;
       count.textContent = "0 нот";
-      player.innerHTML = `<p class="recorder-empty-analysis">Добавь MP3, чтобы построить график эталонной вокальной партии.</p>`;
+      player.innerHTML = `<p class="recorder-empty-analysis">Эталонная акапелла не выбрана.</p>`;
     }
     if (status) status.textContent = reference ? `Готово · ${reference.name} · ${formatTime(reference.elapsed)}` : status.textContent;
+  }
+
+  function pitchLineMarkup(samples, timeShift, from, to, width, height, className) {
+    const groups = [];
+    let current = [];
+    const finishGroup = () => {
+      if (current.length) groups.push(current);
+      current = [];
+    };
+    for (const sample of samples) {
+      const time = sample.time + timeShift;
+      if (sample.hz === null || time < from || time > to) {
+        finishGroup();
+        continue;
+      }
+      current.push(`${xPosition(time, from, to, width).toFixed(1)},${yPosition(sample.hz, height).toFixed(1)}`);
+    }
+    finishGroup();
+    return groups.map((points) => points.length > 1
+      ? `<polyline class="${className}" points="${points.join(" ")}"/>`
+      : `<circle class="${className}" cx="${points[0].split(",")[0]}" cy="${points[0].split(",")[1]}" r="2.4"/>`
+    ).join("");
+  }
+
+  function ensureComparisonClips() {
+    const referenceId = reference?.id || reference?.name || "reference";
+    const ownId = run?.id || run?.name || "own";
+    if (comparisonClips.referenceId !== referenceId) {
+      comparisonClips.referenceId = referenceId;
+      comparisonClips.referenceStart = 0;
+      comparisonClips.referenceEnd = reference.elapsed;
+    }
+    if (comparisonClips.ownId !== ownId) {
+      comparisonClips.ownId = ownId;
+      comparisonClips.ownStart = 0;
+      comparisonClips.ownEnd = run.elapsed;
+    }
+    comparisonClips.referenceStart = Math.max(0, Math.min(reference.elapsed, comparisonClips.referenceStart));
+    comparisonClips.referenceEnd = Math.max(comparisonClips.referenceStart, Math.min(reference.elapsed, comparisonClips.referenceEnd));
+    comparisonClips.ownStart = Math.max(0, Math.min(run.elapsed, comparisonClips.ownStart));
+    comparisonClips.ownEnd = Math.max(comparisonClips.ownStart, Math.min(run.elapsed, comparisonClips.ownEnd));
+  }
+
+  function updateComparisonClipControls(container, disabled) {
+    const fields = [
+      { side: "reference", start: comparisonClips.referenceStart, end: comparisonClips.referenceEnd, duration: reference?.elapsed || 0 },
+      { side: "own", start: comparisonClips.ownStart, end: comparisonClips.ownEnd, duration: run?.elapsed || 0 },
+    ];
+    for (const field of fields) {
+      const startInput = container.querySelector(`[data-comparison-clip-start="${field.side}"]`);
+      const endInput = container.querySelector(`[data-comparison-clip-end="${field.side}"]`);
+      const resetButton = container.querySelector(`[data-comparison-clip-reset="${field.side}"]`);
+      const durationOutput = container.querySelector(`[data-comparison-clip-duration="${field.side}"]`);
+      for (const control of [startInput, endInput, resetButton]) if (control) control.disabled = disabled;
+      if (startInput) {
+        startInput.max = String(field.duration);
+        startInput.value = field.start.toFixed(2);
+      }
+      if (endInput) {
+        endInput.max = String(field.duration);
+        endInput.value = field.end.toFixed(2);
+        endInput.min = String(Math.min(field.duration, field.start + 0.01));
+      }
+      if (durationOutput) durationOutput.textContent = disabled ? "—" : `${Math.max(0, field.end - field.start).toFixed(2)} с`;
+    }
+  }
+
+  function comparisonChartMarkup() {
+    const from = Math.min(0, comparisonOffset);
+    const to = Math.max(10, reference.elapsed, run.elapsed + comparisonOffset);
+    const range = Math.max(1, to - from);
+    const width = Math.max(1200, range * 30);
+    const height = 258;
+    const ticks = [];
+    const grid = [];
+    for (let midi = minMidi; midi <= maxMidi; midi += 3) {
+      const y = yPosition(440 * 2 ** ((midi - 69) / 12), height);
+      const isC = midi % 12 === 0;
+      const hz = 440 * 2 ** ((midi - 69) / 12);
+      ticks.push(`<g class="recorder-y-tick"><line x1="72" y1="${y.toFixed(1)}" x2="80" y2="${y.toFixed(1)}"/><text x="70" y="${(y + 4).toFixed(1)}" text-anchor="end">${isC ? `${midiName(midi)} · ${hz.toFixed(0)} Hz` : `${hz.toFixed(0)} Hz`}</text></g>`);
+      grid.push(`<g class="recorder-y-tick"><line x1="0" y1="${y.toFixed(1)}" x2="${width}" y2="${y.toFixed(1)}"/></g>`);
+    }
+    const interval = range <= 30 ? 5 : range <= 120 ? 10 : range <= 600 ? 30 : 60;
+    const timeTicks = [];
+    for (let time = Math.ceil(from / interval) * interval; time <= to; time += interval) {
+      const x = xPosition(time, from, to, width);
+      const shownTime = time < 0 ? `−${formatTime(-time)}` : formatTime(time);
+      timeTicks.push(`<g class="recorder-x-tick"><line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${height}"/><text x="${x.toFixed(1)}" y="${height + 22}" text-anchor="middle">${shownTime}</text></g>`);
+    }
+    const referenceClipStartX = xPosition(comparisonClips.referenceStart, from, to, width);
+    const referenceClipEndX = xPosition(comparisonClips.referenceEnd, from, to, width);
+    const ownClipStartX = xPosition(comparisonClips.ownStart + comparisonOffset, from, to, width);
+    const ownClipEndX = xPosition(comparisonClips.ownEnd + comparisonOffset, from, to, width);
+    const clips = `<rect class="recorder-overlay-selection reference" x="${referenceClipStartX.toFixed(1)}" y="0" width="${Math.max(0, referenceClipEndX - referenceClipStartX).toFixed(1)}" height="${height}"/><rect class="recorder-overlay-selection own" x="${ownClipStartX.toFixed(1)}" y="0" width="${Math.max(0, ownClipEndX - ownClipStartX).toFixed(1)}" height="${height}"/>`;
+    const referencePath = pitchLineMarkup(reference.samples, 0, from, to, width, height, "recorder-overlay-pitch-reference");
+    const ownPath = pitchLineMarkup(run.samples, comparisonOffset, from, to, width, height, "recorder-overlay-pitch-own");
+    return `<div class="recorder-chart-axis" aria-hidden="true"><svg viewBox="0 0 80 310" width="80" height="310"><g transform="translate(0 12)">${ticks.join("")}</g></svg></div><div class="recorder-chart-scroller"><svg class="recorder-svg recorder-overlay-svg is-playable" viewBox="0 0 ${width} 310" style="width:${width}px" data-svg-width="${width}" data-plot-width="${width}" data-chart-from="${from}" data-chart-to="${to}" role="img" tabindex="0" aria-label="Совмещённые графики эталонной акапеллы и моей записи. Нажми на время, чтобы услышать обе версии"><g transform="translate(0 12)">${clips}${grid.join("")}${timeTicks.join("")}${referencePath}${ownPath}<line class="recorder-overlay-playhead-reference" data-comparison-reference-playhead x1="0" y1="0" x2="0" y2="${height}"/><line class="recorder-overlay-playhead-own" data-comparison-own-playhead x1="0" y1="0" x2="0" y2="${height}"/></g><text class="recorder-x-label" x="${width / 2}" y="304" text-anchor="middle">Время относительно эталона</text></svg></div>`;
+  }
+
+  function comparisonOffsetRange(slider) {
+    return { min: Number(slider.dataset.minOffset), max: Number(slider.dataset.maxOffset) };
+  }
+
+  function applyComparisonVolumes(container) {
+    const referenceAudio = container.querySelector("[data-reference-vocal-player] audio");
+    const ownAudio = container.querySelector("[data-recorder-playback] audio");
+    if (referenceAudio) referenceAudio.volume = comparisonVolumes.reference;
+    if (ownAudio) ownAudio.volume = comparisonVolumes.own;
+    for (const side of ["reference", "own"]) {
+      const input = container.querySelector(`[data-comparison-volume="${side}"]`);
+      const output = container.querySelector(`[data-comparison-volume-value="${side}"]`);
+      if (input) input.value = String(Math.round(comparisonVolumes[side] * 100));
+      if (output) output.textContent = `${Math.round(comparisonVolumes[side] * 100)}%`;
+    }
+  }
+
+  function formatOffset(value) {
+    const sign = value > 0.04 ? "+" : "";
+    return `${sign}${value.toFixed(1).replace(".", ",")} с`;
+  }
+
+  function refreshComparison(container) {
+    const chart = container.querySelector("[data-comparison-chart]");
+    const status = container.querySelector("[data-comparison-status]");
+    const slider = container.querySelector("[data-comparison-offset]");
+    const value = container.querySelector("[data-comparison-offset-value]");
+    const playButton = container.querySelector("[data-comparison-play]");
+    const stopButton = container.querySelector("[data-comparison-stop]");
+    const volumeInputs = container.querySelectorAll("[data-comparison-volume]");
+    const stepButtons = container.querySelectorAll("[data-alignment-step], [data-alignment-reset]");
+    if (!chart || !status || !slider || !value || !playButton) return;
+
+    const ready = Boolean(run?.finished && reference?.finished && run.container === container && reference.container === container);
+    if (!ready) {
+      if (comparisonPlayback?.container === container) finishComparisonPlayback(container, "");
+      const missingReference = !reference?.finished;
+      const missingRun = !run?.finished;
+      status.textContent = missingReference && missingRun
+        ? "Нет эталона и записи."
+        : missingReference
+          ? "Нет эталона."
+          : "Нет записи.";
+      chart.innerHTML = `<div class="recorder-overlay-empty">${status.textContent}</div>`;
+      slider.disabled = true;
+      stepButtons.forEach((button) => { button.disabled = true; });
+      playButton.disabled = true;
+      if (stopButton) stopButton.disabled = !comparisonPlayback;
+      volumeInputs.forEach((input) => { input.disabled = true; });
+      updateComparisonClipControls(container, true);
+      refreshNoteComparison(container, false);
+      return;
+    }
+
+    ensureComparisonClips();
+    const minOffset = -Math.max(0, run.elapsed);
+    const maxOffset = Math.max(0, reference.elapsed);
+    comparisonOffset = Math.max(minOffset, Math.min(maxOffset, comparisonOffset));
+    slider.dataset.minOffset = String(minOffset);
+    slider.dataset.maxOffset = String(maxOffset);
+    slider.value = String(maxOffset > minOffset ? Math.round((comparisonOffset - minOffset) / (maxOffset - minOffset) * 1000) : 500);
+    slider.disabled = false;
+    stepButtons.forEach((button) => { button.disabled = false; });
+    volumeInputs.forEach((input) => { input.disabled = false; });
+    updateComparisonClipControls(container, false);
+    value.textContent = formatOffset(comparisonOffset);
+    playButton.disabled = comparisonClips.referenceEnd - comparisonClips.referenceStart < 0.01 || comparisonClips.ownEnd - comparisonClips.ownStart < 0.01;
+    if (stopButton) stopButton.disabled = !comparisonPlayback || comparisonPlayback.container !== container;
+    applyComparisonVolumes(container);
+    chart.innerHTML = comparisonChartMarkup();
+    updateComparisonPlayheads(container);
+    refreshNoteComparison(container, true);
+  }
+
+  function comparisonSeconds(value) {
+    return `${Number(value).toFixed(2).replace(".", ",")} с`;
+  }
+
+  function comparisonFrequency(note) {
+    return note.hz || 440 * 2 ** ((note.midi - 69) / 12);
+  }
+
+  function refreshNoteComparison(container, ready) {
+    const summary = container.querySelector("[data-note-comparison-summary]");
+    const table = container.querySelector("[data-note-comparison-table]");
+    if (!summary || !table) return;
+    if (!ready) {
+      summary.innerHTML = "";
+      table.innerHTML = `<p class="recorder-empty-analysis">Сравнение пока недоступно.</p>`;
+      return;
+    }
+    const expectedNotes = reference.notes || [];
+    const ownNotes = (run.notes || []).map((note, index) => ({
+      ...note,
+      start: note.start + comparisonOffset,
+      end: note.end + comparisonOffset,
+      originalStart: note.start,
+      sourceIndex: index,
+    })).sort((first, second) => first.start - second.start);
+    if (!expectedNotes.length && !ownNotes.length) {
+      summary.innerHTML = "";
+      table.innerHTML = `<p class="recorder-empty-analysis">В обеих дорожках не получилось определить устойчивые ноты.</p>`;
+      return;
+    }
+
+    const usedOwnNotes = new Set();
+    const rows = [];
+    let firstCandidate = 0;
+    for (const expected of expectedNotes) {
+      const expectedDuration = Math.max(0, expected.end - expected.start);
+      const tolerance = Math.max(0.18, Math.min(0.65, expectedDuration * 0.5));
+      while (firstCandidate < ownNotes.length && ownNotes[firstCandidate].end < expected.start - 0.65) firstCandidate += 1;
+      let bestIndex = -1;
+      let bestOverlap = -1;
+      let bestGap = Number.POSITIVE_INFINITY;
+      for (let index = firstCandidate; index < ownNotes.length; index += 1) {
+        const own = ownNotes[index];
+        if (own.start > expected.end + 0.65) break;
+        const overlap = Math.max(0, Math.min(expected.end, own.end) - Math.max(expected.start, own.start));
+        const gap = Math.max(0, own.start - expected.end, expected.start - own.end);
+        if (gap > tolerance || (usedOwnNotes.has(index) && overlap === 0)) continue;
+        if (overlap > bestOverlap || (overlap === bestOverlap && gap < bestGap)) {
+          bestIndex = index;
+          bestOverlap = overlap;
+          bestGap = gap;
+        }
+      }
+      if (bestIndex < 0) {
+        rows.push({ kind: "missing", expected, own: null, status: "Нет своей ноты", seekTime: expected.start });
+        continue;
+      }
+      const own = ownNotes[bestIndex];
+      usedOwnNotes.add(bestIndex);
+      const cents = 1200 * Math.log2(comparisonFrequency(own) / comparisonFrequency(expected));
+      const matched = Math.abs(cents) <= 50;
+      const pitchStatus = matched ? "Совпало" : `${cents > 0 ? "Выше" : "Ниже"} на ${Math.abs(cents).toFixed(0)} центов`;
+      rows.push({ kind: matched ? "match" : "pitch", expected, own, cents, pitchStatus, seekTime: expected.start });
+    }
+    const extraNotes = ownNotes.filter((_, index) => !usedOwnNotes.has(index));
+    extraNotes.forEach((own) => rows.push({ kind: "extra", expected: null, own, seekTime: own.start }));
+
+    const matchedCount = rows.filter((row) => row.kind === "match").length;
+    const pitchMissCount = rows.filter((row) => row.kind === "pitch").length;
+    const missingCount = rows.filter((row) => row.kind === "missing").length;
+    summary.innerHTML = `<div class="recorder-match-stat is-match"><strong>${matchedCount}</strong><span>совпало</span></div><div class="recorder-match-stat is-pitch"><strong>${pitchMissCount}</strong><span>мимо по высоте</span></div><div class="recorder-match-stat is-missing"><strong>${missingCount}</strong><span>не спето</span></div><div class="recorder-match-stat is-extra"><strong>${extraNotes.length}</strong><span>лишних нот</span></div>`;
+    const rowMarkup = rows.map((row, index) => {
+      const expectedLabel = row.expected ? midiName(row.expected.midi) : "—";
+      const ownLabel = row.own ? midiName(row.own.midi) : "—";
+      const time = row.expected ? row.expected.start : row.own.start;
+      const startDifference = row.expected && row.own ? comparisonSeconds(row.own.start - row.expected.start) : "—";
+      const pitchDifference = Number.isFinite(row.cents) ? `${row.cents > 0 ? "+" : ""}${row.cents.toFixed(0)} ¢` : "—";
+      const result = row.kind === "match" ? "Совпало" : row.kind === "pitch" ? row.pitchStatus : row.kind === "missing" ? "Нет своей ноты" : "Лишняя нота";
+      const ownTime = row.own ? ` · ${comparisonSeconds(row.own.originalStart)}` : "";
+      const timeLabel = row.expected ? comparisonSeconds(row.expected.start) : comparisonSeconds(row.own.start);
+      const label = `Сравнение на ${timeLabel}: ${result}`;
+      return `<tr class="recorder-match-row is-${row.kind}" data-comparison-seek="${row.seekTime.toFixed(3)}" tabindex="0" role="button" aria-label="${escapeText(label)}"><td>${index + 1}</td><td>${comparisonSeconds(time)}</td><td>${expectedLabel}</td><td>${ownLabel}${ownTime}</td><td>${startDifference}</td><td>${pitchDifference}</td><td><span class="recorder-match-badge">${escapeText(result)}</span></td></tr>`;
+    }).join("");
+    table.innerHTML = rows.length
+      ? `<table class="recorder-table recorder-match-table"><thead><tr><th>№</th><th>Время</th><th>Эталон</th><th>Моя нота</th><th>Сдвиг начала</th><th>Разница высоты</th><th>Итог</th></tr></thead><tbody>${rowMarkup}</tbody></table>`
+      : `<p class="recorder-empty-analysis">Не удалось сопоставить ноты в этих дорожках.</p>`;
+  }
+
+  function updateComparisonPlayheads(container) {
+    const svg = container.querySelector("[data-comparison-chart] .recorder-overlay-svg");
+    if (!svg || !run?.finished || !reference?.finished) return;
+    const from = Number(svg.dataset.chartFrom);
+    const to = Number(svg.dataset.chartTo);
+    const width = Number(svg.dataset.plotWidth);
+    const refAudio = container.querySelector("[data-reference-vocal-player] audio");
+    const ownAudio = container.querySelector("[data-recorder-playback] audio");
+    const refTime = refAudio?.currentTime ?? 0;
+    const ownTimeOnReference = (ownAudio?.currentTime ?? 0) + comparisonOffset;
+    const updateHead = (selector, time) => {
+      const head = svg.querySelector(selector);
+      if (!head) return;
+      const inside = time >= from && time <= to;
+      const x = xPosition(time, from, to, width);
+      head.setAttribute("x1", String(x));
+      head.setAttribute("x2", String(x));
+      head.style.opacity = inside ? "1" : "0";
+    };
+    updateHead("[data-comparison-reference-playhead]", refTime);
+    updateHead("[data-comparison-own-playhead]", ownTimeOnReference);
+
+    const scroller = svg.closest(".recorder-chart-scroller");
+    if (!scroller?.clientWidth) return;
+    const followTime = refAudio && !refAudio.paused ? refTime : ownAudio && !ownAudio.paused ? ownTimeOnReference : null;
+    if (followTime === null || followTime < from || followTime > to) return;
+    const x = xPosition(followTime, from, to, width);
+    const visibleWidth = scroller.clientWidth;
+    const margin = visibleWidth * 0.18;
+    if (x < scroller.scrollLeft + margin || x > scroller.scrollLeft + visibleWidth - margin) {
+      scroller.scrollLeft = Math.max(0, Math.min(scroller.scrollWidth - visibleWidth, x - visibleWidth * 0.68));
+    }
+  }
+
+  function comparisonAudioDuration(audio, fallback) {
+    return audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallback;
+  }
+
+  function finishComparisonPlayback(container, message = "Воспроизведение остановлено.") {
+    if (comparisonPlayback?.timer) window.clearInterval(comparisonPlayback.timer);
+    comparisonPlayback = null;
+    comparisonPlaybackRequest += 1;
+    container.querySelector("[data-reference-vocal-player] audio")?.pause();
+    container.querySelector("[data-recorder-playback] audio")?.pause();
+    const status = container.querySelector("[data-comparison-status]");
+    const stopButton = container.querySelector("[data-comparison-stop]");
+    if (status && message) status.textContent = message;
+    if (stopButton) stopButton.disabled = true;
+    updateComparisonPlayheads(container);
+  }
+
+  function watchComparisonPlayback(container, players, startLabel) {
+    if (comparisonPlayback?.timer) window.clearInterval(comparisonPlayback.timer);
+    const playback = { container, players, timer: null };
+    comparisonPlayback = playback;
+    const stopButton = container.querySelector("[data-comparison-stop]");
+    if (stopButton) stopButton.disabled = false;
+    playback.timer = window.setInterval(() => {
+      if (comparisonPlayback !== playback) return;
+      const reachedEnd = players.some((player) => player.audio.currentTime >= player.endTime - 0.025 || player.audio.ended);
+      const pausedByUser = players.some((player) => player.audio.paused && player.audio.currentTime < player.endTime - 0.025);
+      if (reachedEnd) finishComparisonPlayback(container, `Фрагмент сравнения завершён · ${startLabel}.`);
+      else if (pausedByUser) finishComparisonPlayback(container, "Совместное воспроизведение остановлено.");
+    }, 40);
+  }
+
+  function playComparisonAt(referenceTime, container, maxDuration = Infinity) {
+    const status = container.querySelector("[data-comparison-status]");
+    if (!run?.finished || !reference?.finished) return;
+    ensureComparisonClips();
+    const refAudio = container.querySelector("[data-reference-vocal-player] audio");
+    const ownAudio = container.querySelector("[data-recorder-playback] audio");
+    if (!refAudio || !ownAudio) {
+      status.textContent = "Не удалось открыть оба аудиоплеера.";
+      return;
+    }
+    finishComparisonPlayback(container, "");
+    const ownTime = referenceTime - comparisonOffset;
+    const refLimit = Math.min(comparisonClips.referenceEnd, comparisonAudioDuration(refAudio, reference.elapsed));
+    const ownLimit = Math.min(comparisonClips.ownEnd, comparisonAudioDuration(ownAudio, run.elapsed));
+    const refValid = referenceTime >= comparisonClips.referenceStart && referenceTime < refLimit;
+    const ownValid = ownTime >= comparisonClips.ownStart && ownTime < ownLimit;
+    const players = [];
+    if (refValid) players.push({ audio: refAudio, time: referenceTime, remaining: refLimit - referenceTime, name: "эталон" });
+    if (ownValid) players.push({ audio: ownAudio, time: ownTime, remaining: ownLimit - ownTime, name: "моя запись" });
+    if (!players.length) {
+      status.textContent = "Эта точка находится за пределами выбранных фрагментов.";
+      return;
+    }
+    const duration = Math.min(maxDuration, ...players.map((player) => player.remaining));
+    if (!Number.isFinite(duration) || duration <= 0) {
+      status.textContent = "Выбери фрагменты длиннее 0,01 секунды.";
+      return;
+    }
+    for (const player of players) {
+      try {
+        player.audio.currentTime = player.time;
+        player.endTime = player.time + duration;
+        player.playback = player.audio.play();
+      } catch (error) {
+        player.playback = Promise.reject(error);
+      }
+    }
+    updateComparisonPlayheads(container);
+    const requestId = ++comparisonPlaybackRequest;
+    Promise.allSettled(players.map((player) => player.playback)).then((results) => {
+      if (requestId !== comparisonPlaybackRequest) return;
+      const failed = results.filter((result) => result.status === "rejected");
+      if (failed.length) {
+        finishComparisonPlayback(container, "Не удалось запустить совместное воспроизведение.");
+        return;
+      }
+      const message = players.length === 2
+        ? `Играют оба фрагмента · ${formatTime(referenceTime)} по эталону.`
+        : `Играет фрагмент: ${players[0].name} · ${formatTime(players[0].time)}.`;
+      if (status) status.textContent = message;
+      watchComparisonPlayback(container, players, formatTime(referenceTime));
+    });
+  }
+
+  function playSelectedComparisonClips(container) {
+    if (!run?.finished || !reference?.finished) return;
+    ensureComparisonClips();
+    const referenceLength = comparisonClips.referenceEnd - comparisonClips.referenceStart;
+    const ownLength = comparisonClips.ownEnd - comparisonClips.ownStart;
+    const sharedLength = Math.min(referenceLength, ownLength);
+    if (sharedLength < 0.01) {
+      container.querySelector("[data-comparison-status]").textContent = "Выбери фрагменты длиннее 0,01 секунды.";
+      return;
+    }
+    comparisonOffset = comparisonClips.referenceStart - comparisonClips.ownStart;
+    refreshComparison(container);
+    playComparisonAt(comparisonClips.referenceStart, container, sharedLength);
+  }
+
+  function handleComparisonClipChange(event, container) {
+    const input = event.target;
+    const startSide = input.dataset.comparisonClipStart;
+    const endSide = input.dataset.comparisonClipEnd;
+    if (!startSide && !endSide) return false;
+    if (!run?.finished || !reference?.finished) return true;
+    ensureComparisonClips();
+    const side = startSide || endSide;
+    const duration = side === "reference" ? reference.elapsed : run.elapsed;
+    const startKey = side === "reference" ? "referenceStart" : "ownStart";
+    const endKey = side === "reference" ? "referenceEnd" : "ownEnd";
+    const value = Number(input.value);
+    if (!Number.isFinite(value)) {
+      refreshComparison(container);
+      return true;
+    }
+    if (startSide) {
+      comparisonClips[startKey] = Math.max(0, Math.min(value, Math.max(0, comparisonClips[endKey] - 0.01)));
+    } else {
+      comparisonClips[endKey] = Math.max(Math.min(duration, comparisonClips[startKey] + 0.01), Math.min(duration, value));
+      if (comparisonClips[endKey] < comparisonClips[startKey]) comparisonClips[startKey] = Math.max(0, comparisonClips[endKey] - 0.01);
+    }
+    refreshComparison(container);
+    return true;
+  }
+
+  function bindComparisonControls(container) {
+    const slider = container.querySelector("[data-comparison-offset]");
+    if (!slider) return;
+    slider.addEventListener("input", () => {
+      const { min, max } = comparisonOffsetRange(slider);
+      comparisonOffset = min + (Number(slider.value) / 1000) * (max - min);
+      refreshComparison(container);
+    });
+    container.querySelectorAll("[data-comparison-volume]").forEach((input) => {
+      input.addEventListener("input", () => {
+        comparisonVolumes[input.dataset.comparisonVolume] = Math.max(0, Math.min(1, Number(input.value) / 100));
+        applyComparisonVolumes(container);
+      });
+    });
+  }
+
+  function refreshHistoryPicker(container) {
+    const wrap = container.querySelector("[data-reference-history-wrap]");
+    const select = container.querySelector("[data-reference-history]");
+    if (!wrap || !select) return;
+    referenceHistory.sort((first, second) => second.createdAt - first.createdAt);
+    const label = container.querySelector("[data-reference-history-label]");
+    const count = referenceHistory.length;
+    wrap.hidden = false;
+    select.disabled = count === 0;
+    if (label) label.textContent = count ? `История обработанных песен · ${count}` : "История обработанных песен";
+    select.innerHTML = count ? `<option value="">Выбери песню из истории</option>${referenceHistory.map((entry) => {
+      const date = new Date(entry.createdAt).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      return `<option value="${escapeText(entry.id)}">${escapeText(entry.name)} · ${date}</option>`;
+    }).join("")}` : `<option value="">${historyLoadError ? "История временно недоступна" : historyLoaded ? "Нет обработанных песен" : "Загружаю историю…"}</option>`;
+    if (count) select.value = activeReferenceId;
+  }
+
+  function renderReferenceStems(entry, container) {
+    const stemsBox = container.querySelector("[data-reference-stems]");
+    if (!stemsBox || !entry?.audioUrl || !entry?.instrumentalUrl) return;
+    stemsBox.innerHTML = `<div><strong>Инструментал</strong><audio controls preload="metadata" src="${escapeText(entry.instrumentalUrl)}"></audio></div><div><strong>Акапелла</strong><audio controls preload="metadata" src="${escapeText(entry.audioUrl)}"></audio></div>`;
+    stemsBox.hidden = false;
+  }
+
+  function releaseInactiveHistoryEntry(entry, nextId) {
+    if (!entry || entry.id === nextId) return;
+    entry.container?.querySelectorAll("[data-reference-vocal-player] audio, [data-reference-stems] audio").forEach((audio) => audio.pause());
+    if (!entry.persisted) return;
+    if (entry.audioUrl) URL.revokeObjectURL(entry.audioUrl);
+    if (entry.instrumentalUrl) URL.revokeObjectURL(entry.instrumentalUrl);
+    entry.audioUrl = "";
+    entry.instrumentalUrl = "";
+    entry.vocalsBlob = null;
+    entry.instrumentalBlob = null;
+    entry.samples = null;
+    entry.notes = null;
+    entry.loaded = false;
+  }
+
+  function activateReferenceHistoryEntry(entry, container) {
+    if (!entry?.loaded) return;
+    if (reference?.id !== entry.id) {
+      reference?.container?.querySelector("[data-reference-vocal-player] audio")?.pause();
+      releaseInactiveHistoryEntry(reference, entry.id);
+    }
+    entry.container = container;
+    entry.side = "reference";
+    entry.audioSelector = "[data-reference-vocal-player] audio";
+    entry.finished = true;
+    entry.recording = false;
+    reference = entry;
+    activeReferenceId = entry.id;
+    try { localStorage.setItem("vq2-active-reference", activeReferenceId); } catch {}
+    refreshHistoryPicker(container);
+    renderReferenceStems(entry, container);
+    refreshReference(container);
+    refreshComparison(container);
+  }
+
+  async function selectReferenceHistoryEntry(id, container) {
+    const entry = referenceHistory.find((record) => record.id === id);
+    if (!entry) return;
+    const requestId = ++historySelectionRequest;
+    if (entry.loaded) {
+      activateReferenceHistoryEntry(entry, container);
+      return;
+    }
+    const status = container.querySelector("[data-reference-status]");
+    if (status) status.textContent = `Загружаю «${entry.name}» из истории…`;
+    try {
+      const saved = await window.VQ2History.load(entry.id);
+      if (requestId !== historySelectionRequest) return;
+      const { vocals, instrumental, ...metadata } = saved;
+      const vocalsBlob = new Blob([vocals], { type: "audio/wav" });
+      const instrumentalBlob = new Blob([instrumental], { type: "audio/wav" });
+      Object.assign(entry, metadata, {
+        audioUrl: URL.createObjectURL(vocalsBlob),
+        instrumentalUrl: URL.createObjectURL(instrumentalBlob),
+        vocalsBlob,
+        instrumentalBlob,
+        loaded: true,
+      });
+      activateReferenceHistoryEntry(entry, container);
+    } catch (error) {
+      if (status) status.textContent = `Не удалось открыть песню из истории: ${error.message || "ошибка чтения"}`;
+      refreshHistoryPicker(container);
+    }
+  }
+
+  async function loadReferenceHistory(container) {
+    if (!window.VQ2History) {
+      historyLoaded = true;
+      historyLoadError = "История недоступна в этой сборке приложения. Установи последнюю версию Vocal Quest 2.";
+      refreshHistoryPicker(container);
+      return;
+    }
+    if (!historyLoadPromise) {
+      historyLoadPromise = window.VQ2History.list().catch((error) => {
+        historyLoadPromise = null;
+        throw error;
+      });
+    }
+    try {
+      const records = await historyLoadPromise;
+      historyLoaded = true;
+      historyLoadError = "";
+      for (const record of records) {
+        const existing = referenceHistory.find((entry) => entry.id === record.id);
+        if (existing) Object.assign(existing, { name: record.name, createdAt: record.createdAt, elapsed: record.elapsed, persisted: true });
+        else referenceHistory.push({ ...record, persisted: true, loaded: false });
+      }
+      refreshHistoryPicker(container);
+      const preferredId = (() => { try { return localStorage.getItem("vq2-active-reference") || ""; } catch { return ""; } })();
+      const preferred = referenceHistory.find((entry) => entry.id === preferredId) || referenceHistory[0];
+      if (preferred && !reference) await selectReferenceHistoryEntry(preferred.id, container);
+    } catch (error) {
+      historyLoaded = true;
+      historyLoadError = `Не удалось загрузить историю: ${error.message || "ошибка чтения"}`;
+      refreshHistoryPicker(container);
+      const status = container.querySelector("[data-reference-status]");
+      if (status) status.textContent = `Не удалось загрузить историю песен: ${error.message || "ошибка чтения"}`;
+    }
+  }
+
+  async function persistReferenceHistory(entry, container) {
+    setYoutubeProgress(container, "Сохраняю песню в историю…", 98);
+    try {
+      const [vocals, instrumental] = await Promise.all([
+        entry.vocalsBlob.arrayBuffer(),
+        entry.instrumentalBlob.arrayBuffer(),
+      ]);
+      await window.VQ2History.save({
+        id: entry.id,
+        name: entry.name,
+        createdAt: entry.createdAt,
+        elapsed: entry.elapsed,
+        samples: entry.samples,
+        notes: entry.notes,
+        vocals: new Uint8Array(vocals),
+        instrumental: new Uint8Array(instrumental),
+      });
+      entry.persisted = true;
+      setYoutubeProgress(container, "Готово · песня сохранена в истории", 100);
+      const status = container.querySelector("[data-reference-status]");
+      if (status) status.textContent = `Выбрана · ${entry.name} · доступна в истории`;
+    } catch (error) {
+      entry.persisted = false;
+      setYoutubeProgress(container, "Готово · песня останется в истории до закрытия приложения", 100);
+      const status = container.querySelector("[data-reference-status]");
+      if (status) status.textContent = `Песня готова, но не удалось сохранить историю: ${error.message || "ошибка записи"}`;
+    }
   }
 
   function escapeText(value) {
     return String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[character]);
   }
 
-  async function analyzeReference(vocalsUrl, name, container) {
-    const response = await fetch(vocalsUrl);
-    const bytes = await response.arrayBuffer();
+  async function analyzeReference(vocalsUrl, name, container, stemAssets) {
+    const vocalsBlob = stemAssets.vocalsBlob || await fetch(vocalsUrl).then((response) => {
+      if (!response.ok) throw new Error("Не удалось прочитать вокальную дорожку для анализа.");
+      return response.blob();
+    });
+    const instrumentalBlob = stemAssets.instrumentalBlob || await fetch(stemAssets.instrumentalUrl).then((response) => {
+      if (!response.ok) throw new Error("Не удалось прочитать инструментальную дорожку для истории.");
+      return response.blob();
+    });
+    const bytes = await vocalsBlob.arrayBuffer();
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     const context = new AudioContextClass();
     try {
@@ -430,127 +1376,69 @@
           const percent = Math.round(frame / total * 100);
           const status = container.querySelector("[data-reference-status]");
           if (status) status.textContent = `Анализ вокальной дорожки · ${percent}%`;
+          setYoutubeProgress(container, "Анализирую вокал", 90 + percent * 0.08);
           await new Promise((resolve) => setTimeout(resolve, 0));
         }
       }
       if (active && active.end - active.start >= 0.09) notes.push(active);
-      reference?.container?.querySelector("[data-reference-vocal-player] audio")?.pause();
-      if (reference?.audioUrl && reference.audioUrl !== vocalsUrl) URL.revokeObjectURL(reference.audioUrl);
-      reference = { container, side: "reference", audioSelector: "[data-reference-vocal-player] audio", name, audioUrl: vocalsUrl, elapsed: decoded.duration, finished: true, recording: false, samples, notes };
-      refreshReference(container);
+      const entry = {
+        id: window.crypto.randomUUID(),
+        name,
+        createdAt: Date.now(),
+        container,
+        side: "reference",
+        audioSelector: "[data-reference-vocal-player] audio",
+        audioUrl: vocalsUrl,
+        instrumentalUrl: stemAssets.instrumentalUrl,
+        vocalsBlob,
+        instrumentalBlob,
+        elapsed: decoded.duration,
+        finished: true,
+        recording: false,
+        samples,
+        notes,
+        loaded: true,
+        persisted: false,
+      };
+      referenceHistory = [entry, ...referenceHistory.filter((record) => record.id !== entry.id)];
+      activateReferenceHistoryEntry(entry, container);
+      await persistReferenceHistory(entry, container);
     } finally {
       await context.close().catch(() => {});
     }
   }
 
-  function isVideoFile(file) {
-    return file.type.startsWith("video/") || /\.mp4$/i.test(file.name);
-  }
-
-  async function extractAudioTrack(file, status) {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass || !window.MediaRecorder) throw new Error("Извлечение аудио из MP4 недоступно в этой версии приложения.");
-
-    const videoUrl = URL.createObjectURL(file);
-    const video = document.createElement("video");
-    const audio = new AudioContextClass();
-    video.preload = "auto";
-    video.playsInline = true;
-    video.src = videoUrl;
-    let recorder = null;
-    let stream = null;
-    const chunks = [];
-
-    try {
-      await new Promise((resolve, reject) => {
-        video.addEventListener("loadedmetadata", resolve, { once: true });
-        video.addEventListener("error", () => reject(new Error("Не удалось открыть MP4. Выгрузи видео из YouTube Studio ещё раз и попробуй снова.")), { once: true });
-        video.load();
-      });
-      if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error("В MP4 не удалось определить длительность видео.");
-
-      await audio.resume();
-      const source = audio.createMediaElementSource(video);
-      const destination = audio.createMediaStreamDestination();
-      source.connect(destination);
-      stream = destination.stream;
-
-      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
-        .find((type) => MediaRecorder.isTypeSupported(type));
-      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-
-      const recordedAudio = new Promise((resolve, reject) => {
-        recorder.ondataavailable = (event) => {
-          if (event.data.size) chunks.push(event.data);
-        };
-        recorder.onerror = (event) => reject(event.error || new Error("Не удалось извлечь аудиодорожку из MP4."));
-        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
-        video.addEventListener("ended", () => {
-          if (recorder.state === "recording") recorder.stop();
-        }, { once: true });
-        video.addEventListener("timeupdate", () => {
-          const percent = Math.min(100, Math.round(video.currentTime / video.duration * 100));
-          status.textContent = `Извлекаю аудио из видео · ${percent}%`;
-        });
-      });
-
-      status.textContent = "Извлекаю аудио из видео · 0%";
-      recorder.start(250);
-      await video.play();
-      const blob = await recordedAudio;
-      if (!blob.size) throw new Error("В видео не найдена звуковая дорожка.");
-      return blob;
-    } finally {
-      video.pause();
-      if (recorder?.state === "recording") recorder.stop();
-      stream?.getTracks().forEach((track) => track.stop());
-      video.removeAttribute("src");
-      video.load();
-      URL.revokeObjectURL(videoUrl);
-      await audio.close().catch(() => {});
-    }
-  }
-
-  async function separateReference(container) {
-    const input = container.querySelector("[data-reference-file]");
-    const status = container.querySelector("[data-reference-status]");
-    const button = container.querySelector("[data-reference-separate]");
-    const stemsBox = container.querySelector("[data-reference-stems]");
-    const file = input?.files?.[0];
-    if (!file || !window.VQ2Separator) return;
-    button.disabled = true;
-    status.textContent = isVideoFile(file) ? "Готовлю аудио из видео…" : "Загружаю модель разделения… При первом запуске это может занять несколько минут.";
-    stemsBox.hidden = true;
-    try {
-      if (importedAudioUrl) URL.revokeObjectURL(importedAudioUrl);
-      let audioFile = file;
-      if (isVideoFile(file)) {
-        const extractedAudio = await extractAudioTrack(file, status);
-        const extractedType = extractedAudio.type || "audio/webm";
-        const extractedExtension = extractedType.includes("ogg") ? ".ogg" : ".webm";
-        audioFile = new File([extractedAudio], file.name.replace(/\.mp4$/i, extractedExtension), { type: extractedType });
-      }
-      await separateAudioFile(audioFile, file.name, container, status, stemsBox);
-    } catch (error) {
-      status.textContent = `Не удалось разобрать файл: ${error.message || "проверь формат аудио и подключение к интернету"}`;
-    } finally {
-      button.disabled = false;
-    }
-  }
-
-  async function separateAudioFile(audioFile, sourceName, container, status, stemsBox) {
+  async function separateAudioFile(audioFile, sourceName, container) {
     if (importedAudioUrl) URL.revokeObjectURL(importedAudioUrl);
     importedAudioUrl = URL.createObjectURL(audioFile);
-    status.textContent = "Загружаю модель разделения… При первом запуске это может занять несколько минут.";
+    setYoutubeProgress(container, "Загружаю модель разделения вокала…", 64);
     const stems = await window.VQ2Separator.separate(importedAudioUrl, (progress) => {
-      if (progress.stage === "loading-model") status.textContent = "Загружаю модель разделения вокала…";
-      else if (progress.stage === "demixing") status.textContent = `Разделяю дорожки · обработан фрагмент ${progress.chunk || 1} из ${progress.totalChunks || "…"}`;
-      else status.textContent = "Сохраняю вокал и инструментал…";
+      if (progress.stage === "loading-model") {
+        setYoutubeProgress(container, "Загружаю модель разделения вокала…", 68);
+      } else if (progress.stage === "demixing") {
+        const chunk = Number(progress.chunk) || 1;
+        const totalChunks = Math.max(1, Number(progress.totalChunks) || chunk);
+        setYoutubeProgress(container, `Разделяю дорожки · фрагмент ${chunk} из ${totalChunks}`, 70 + Math.min(1, chunk / totalChunks) * 18);
+      } else {
+        setYoutubeProgress(container, "Сохраняю вокал и инструментал…", 89);
+      }
     });
-    const baseName = sourceName.replace(/\.[^.]+$/, "");
-    stemsBox.innerHTML = `<div><strong>Инструментал</strong><audio controls preload="metadata" src="${stems.instrumentalUrl}"></audio><a class="recorder-download" href="${stems.instrumentalUrl}" download="${escapeText(baseName)}-instrumental.wav">Скачать инструментал</a></div><div><strong>Акапелла</strong><audio controls preload="metadata" src="${stems.vocalsUrl}"></audio><a class="recorder-download" href="${stems.vocalsUrl}" download="${escapeText(baseName)}-acapella.wav">Скачать акапеллу</a></div>`;
-    stemsBox.hidden = false;
-    await analyzeReference(stems.vocalsUrl, sourceName, container);
+    const [vocalsBlob, instrumentalBlob] = await Promise.all([
+      fetch(stems.vocalsUrl).then((response) => {
+        if (!response.ok) throw new Error("Не удалось подготовить вокальную дорожку.");
+        return response.blob();
+      }),
+      fetch(stems.instrumentalUrl).then((response) => {
+        if (!response.ok) throw new Error("Не удалось подготовить инструментальную дорожку.");
+        return response.blob();
+      }),
+    ]);
+    setYoutubeProgress(container, "Готовлю график эталона…", 90);
+    await analyzeReference(stems.vocalsUrl, sourceName, container, {
+      vocalsBlob,
+      instrumentalBlob,
+      instrumentalUrl: stems.instrumentalUrl,
+    });
   }
 
   async function downloadYoutubeAndSeparate(container) {
@@ -558,7 +1446,6 @@
     const button = container.querySelector("[data-youtube-start]");
     const cancel = container.querySelector("[data-youtube-cancel]");
     const status = container.querySelector("[data-youtube-status]");
-    const stemsBox = container.querySelector("[data-reference-stems]");
     const url = input?.value?.trim();
     if (!url) {
       status.textContent = "Вставь ссылку на свой ролик YouTube.";
@@ -572,11 +1459,11 @@
 
     button.disabled = true;
     cancel.hidden = false;
-    stemsBox.hidden = true;
+    setYoutubeProgress(container, "Подготавливаю загрузку…", 0, true);
     let removeProgress = () => {};
     try {
       removeProgress = window.VQ2Youtube.onProgress((progress) => {
-        status.textContent = progress.message;
+        setYoutubeProgress(container, progress.message, estimateWorkflowProgress(progress));
         if (progress.stage === "saving" || progress.stage === "separate") cancel.hidden = true;
       });
       const result = await window.VQ2Youtube.downloadMp3(url);
@@ -584,10 +1471,10 @@
       removeProgress = () => {};
       cancel.hidden = true;
       const audioFile = new File([result.audio], result.fileName, { type: "audio/mpeg" });
-      status.textContent = `MP3 сохранён в «Загрузки\\Vocal Quest 2» · ${result.fileName}. Запускаю разделение…`;
-      await separateAudioFile(audioFile, result.fileName, container, status, stemsBox);
+      setYoutubeProgress(container, `MP3 сохранён · ${result.fileName}. Запускаю разделение…`, 63);
+      await separateAudioFile(audioFile, result.fileName, container);
     } catch (error) {
-      status.textContent = `Не удалось скачать или разобрать ролик: ${error.message || "проверь ссылку и подключение к интернету"}`;
+      setYoutubeProgress(container, `Не удалось скачать или разобрать ролик: ${error.message || "проверь ссылку и подключение к интернету"}`, Number(container.dataset.youtubeProgress) || 0);
     } finally {
       removeProgress();
       cancel.hidden = true;
@@ -679,8 +1566,9 @@
 
   async function start(container) {
     if (run?.recording || run?.starting) return;
+    run?.container?.querySelector("[data-recorder-playback] audio")?.pause();
     if (run?.audioUrl) URL.revokeObjectURL(run.audioUrl);
-    container.querySelector("[data-recorder-playback]").innerHTML = "";
+    container.querySelector("[data-recorder-playback]").innerHTML = `<p class="recorder-empty-analysis">Запись идёт…</p>`;
     const oldDownload = container.querySelector("[data-recorder-download]");
     oldDownload.hidden = true;
     oldDownload.removeAttribute("href");
@@ -710,6 +1598,7 @@
     };
     run = recording;
     refreshView(recording);
+    refreshComparison(container);
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia(getMicrophoneConstraints());
@@ -737,6 +1626,10 @@
       recording.mediaRecorder.onstop = () => {
         closeSegment(recording, recording.elapsed);
         const blob = new Blob(recording.chunks, { type: recording.mediaRecorder.mimeType || "audio/webm" });
+        recording.id = window.crypto.randomUUID();
+        recording.createdAt = Date.now();
+        recording.name = `Запись · ${new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(recording.createdAt)}`;
+        recording.mimeType = blob.type;
         recording.audioUrl = URL.createObjectURL(blob);
         recording.finished = true;
         recording.recording = false;
@@ -744,6 +1637,7 @@
         recording.stream?.getTracks().forEach((track) => track.stop());
         recording.audio?.close().catch(() => {});
         if (run === recording && recording.renderOnStop) refreshView(recording);
+        void persistOwnRecording(recording, blob);
       };
       recording.mediaRecorder.start(250);
       recording.startTime = performance.now();
@@ -794,29 +1688,101 @@
     }
     if (reference) {
       reference.container = container;
+      renderReferenceStems(reference, container);
       refreshReference(container);
     }
-    const input = container.querySelector("[data-reference-file]");
-    input.addEventListener("change", () => {
-      const file = input.files?.[0];
-      container.querySelector("[data-reference-filename]").textContent = file ? file.name : "Файл не выбран";
-      const button = container.querySelector("[data-reference-separate]");
-      button.disabled = !file;
-      button.textContent = file && isVideoFile(file) ? "Извлечь аудио и разделить" : "Выделить вокал и инструментал";
-      container.querySelector("[data-reference-status]").textContent = file
-        ? `${isVideoFile(file) ? "Выбрано видео" : "Выбран аудиофайл"} · ${(file.size / 1024 / 1024).toFixed(1)} МБ`
-        : "Выгрузи свой ролик через YouTube Studio и выбери полученный MP4. Файл обрабатывается на этом компьютере.";
+    bindComparisonControls(container);
+    const historySelect = container.querySelector("[data-reference-history]");
+    historySelect?.addEventListener("change", () => {
+      if (historySelect.value) void selectReferenceHistoryEntry(historySelect.value, container);
     });
+    refreshHistoryPicker(container);
+    refreshComparison(container);
+    void loadReferenceHistory(container);
+    refreshOwnHistory(container);
+    void loadOwnRecordingHistory(container);
   }
 
   function handleClick(event, container) {
+    const deleteOwnButton = event.target.closest("[data-own-history-delete]");
+    if (deleteOwnButton) {
+      void deleteOwnRecordings([deleteOwnButton.dataset.ownHistoryDelete], container);
+      return true;
+    }
+    if (event.target.closest("[data-own-delete-selected]")) {
+      const ids = [...container.querySelectorAll("[data-own-history-check]:checked")].map((checkbox) => checkbox.value);
+      void deleteOwnRecordings(ids, container);
+      return true;
+    }
+    if (event.target.closest("[data-own-select-all]")) {
+      const checkboxes = [...container.querySelectorAll("[data-own-history-check]")];
+      const selectAll = checkboxes.length > 0 && checkboxes.some((checkbox) => !checkbox.checked);
+      checkboxes.forEach((checkbox) => { checkbox.checked = selectAll; });
+      updateOwnHistorySelectionControls(container);
+      return true;
+    }
+    const openOwnButton = event.target.closest("[data-own-history-open]");
+    if (openOwnButton) {
+      void openOwnRecording(openOwnButton.dataset.ownHistoryOpen, container);
+      return true;
+    }
     if (event.target.closest("[data-youtube-start]")) {
       void downloadYoutubeAndSeparate(container);
       return true;
     }
     if (event.target.closest("[data-youtube-cancel]")) {
       void window.VQ2Youtube?.cancelDownload();
-      container.querySelector("[data-youtube-status]").textContent = "Останавливаю загрузку…";
+      setYoutubeProgress(container, "Останавливаю загрузку…", Number(container.dataset.youtubeProgress) || 0);
+      return true;
+    }
+    if (event.target.closest("[data-comparison-play]")) {
+      playSelectedComparisonClips(container);
+      return true;
+    }
+    if (event.target.closest("[data-comparison-stop]")) {
+      finishComparisonPlayback(container);
+      return true;
+    }
+    const resetClipButton = event.target.closest("[data-comparison-clip-reset]");
+    if (resetClipButton && run?.finished && reference?.finished) {
+      ensureComparisonClips();
+      const side = resetClipButton.dataset.comparisonClipReset;
+      if (side === "reference") {
+        comparisonClips.referenceStart = 0;
+        comparisonClips.referenceEnd = reference.elapsed;
+      } else {
+        comparisonClips.ownStart = 0;
+        comparisonClips.ownEnd = run.elapsed;
+      }
+      refreshComparison(container);
+      return true;
+    }
+    const offsetStep = event.target.closest("[data-alignment-step]");
+    if (offsetStep) {
+      const slider = container.querySelector("[data-comparison-offset]");
+      const { min, max } = comparisonOffsetRange(slider);
+      comparisonOffset = Math.max(min, Math.min(max, comparisonOffset + Number(offsetStep.dataset.alignmentStep)));
+      refreshComparison(container);
+      return true;
+    }
+    if (event.target.closest("[data-alignment-reset]")) {
+      comparisonOffset = 0;
+      refreshComparison(container);
+      return true;
+    }
+    const overlayChart = event.target.closest(".recorder-overlay-svg.is-playable");
+    if (overlayChart) {
+      const bounds = overlayChart.getBoundingClientRect();
+      const viewX = (event.clientX - bounds.left) / bounds.width * Number(overlayChart.dataset.svgWidth);
+      const ratio = Math.max(0, Math.min(1, viewX / Number(overlayChart.dataset.plotWidth)));
+      const from = Number(overlayChart.dataset.chartFrom);
+      const to = Number(overlayChart.dataset.chartTo);
+      playComparisonAt(from + ratio * (to - from), container);
+      return true;
+    }
+    const comparisonRow = event.target.closest("[data-comparison-seek]");
+    if (comparisonRow) {
+      playComparisonAt(Number(comparisonRow.dataset.comparisonSeek), container);
       return true;
     }
     const noteRow = event.target.closest("[data-recorder-seek]");
@@ -844,10 +1810,6 @@
       playFromNote(chartRecording, noteIndex);
       return true;
     }
-    if (event.target.closest("[data-reference-separate]")) {
-      void separateReference(container);
-      return true;
-    }
     if (event.target.closest("[data-recorder-start]")) {
       void start(container);
       return true;
@@ -859,7 +1821,32 @@
     return false;
   }
 
+  function handleChange(event, container) {
+    if (handleComparisonClipChange(event, container)) return true;
+    if (event.target.matches?.("[data-own-history-check]")) {
+      updateOwnHistorySelectionControls(container);
+      return true;
+    }
+    return false;
+  }
+
   function handleKeydown(event) {
+    const overlayChart = event.target.closest?.(".recorder-overlay-svg.is-playable");
+    if (overlayChart && ["Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      const container = event.target.closest("[data-recorder-screen]");
+      const referenceAudio = container?.querySelector("[data-reference-vocal-player] audio");
+      const start = referenceAudio?.currentTime || Math.max(0, comparisonOffset);
+      if (container) playComparisonAt(start, container);
+      return true;
+    }
+    const comparisonRow = event.target.closest?.("[data-comparison-seek]");
+    if (comparisonRow && ["Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      const container = comparisonRow.closest("[data-recorder-screen]");
+      if (container) playComparisonAt(Number(comparisonRow.dataset.comparisonSeek), container);
+      return true;
+    }
     const noteRow = event.target.closest?.("[data-recorder-seek]");
     if (!noteRow || !["Enter", " "].includes(event.key)) return false;
     event.preventDefault();
@@ -874,5 +1861,5 @@
     reference?.container?.querySelector("[data-reference-vocal-player] audio")?.pause();
   }
 
-  window.VQ2Recorder = { mount, handleClick, handleKeydown, leave };
+  window.VQ2Recorder = { mount, handleClick, handleChange, handleKeydown, leave, mountHomePitchMeter, stopHomePitchMeter };
 })();

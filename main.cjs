@@ -1,6 +1,8 @@
 const path = require("node:path");
 const { app, BrowserWindow, Menu, session } = require("electron");
 const { registerYoutubeDownloader } = require("./youtube-downloader.cjs");
+const { registerReferenceHistory } = require("./reference-history.cjs");
+const { registerOwnRecordingHistory } = require("./own-recording-history.cjs");
 
 app.setAppUserModelId("com.vocalquest.desktop");
 Menu.setApplicationMenu(null);
@@ -38,6 +40,8 @@ function createMainWindow() {
 
 app.whenReady().then(() => {
   registerYoutubeDownloader(() => mainWindow?.webContents);
+  registerReferenceHistory(() => mainWindow?.webContents);
+  registerOwnRecordingHistory(() => mainWindow?.webContents);
   session.defaultSession.setPermissionCheckHandler((webContents, permission, origin, details) =>
     permission === "media" && origin.startsWith("file://") && details.mediaType === "audio"
   );

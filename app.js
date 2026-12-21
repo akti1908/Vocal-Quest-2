@@ -1,6 +1,6 @@
 const sectionTitles = {
   home: "Главная",
-  diagnostics: "Диагностика",
+  diagnostics: "Аудиоредактор",
   theory: "Теория",
   ear: "Слух",
   practice: "Практика",
@@ -166,8 +166,10 @@ function renderLesson(index) {
 }
 
 function selectSection(section) {
+  window.VQ2Recorder.stopHomePitchMeter();
   window.VQ2Recorder.leave();
   window.VQ2Practice.stop();
+  window.VQ2AudioEditor.leave();
   sectionTitle.textContent = sectionTitles[section] ?? sectionTitles.home;
 
   for (const item of navigationItems) {
@@ -178,7 +180,15 @@ function selectSection(section) {
     }
   }
 
-  if (section === "theory") {
+  if (section === "home") {
+    workspaceCanvas.innerHTML = `
+      <section class="home-pitch-meter" aria-label="Счётчик герц">
+        <div class="home-pitch-copy"><span class="eyebrow">Счётчик герц</span><p data-home-pitch-status>Подключаю микрофон…</p></div>
+        <div class="home-pitch-readout"><strong data-home-pitch-note>—</strong><span data-home-pitch-hz>— Гц</span></div>
+      </section>
+    `;
+    void window.VQ2Recorder.mountHomePitchMeter(workspaceCanvas);
+  } else if (section === "theory") {
     const lastLevel = progressService.getTheoryProgress().lastLevel;
     if (Number.isInteger(lastLevel) && theoryLevels[lastLevel]) renderLesson(lastLevel);
     else renderTheoryOverview();
@@ -188,6 +198,8 @@ function selectSection(section) {
     workspaceCanvas.innerHTML = window.VQ2Practice.overview();
   } else if (section === "recorder") {
     window.VQ2Recorder.mount(workspaceCanvas);
+  } else if (section === "diagnostics") {
+    window.VQ2AudioEditor.mount(workspaceCanvas);
   } else if (section === "profile") {
     renderProfile();
   } else {
@@ -202,6 +214,7 @@ function selectSection(section) {
 }
 
 renderXpHud();
+selectSection("home");
 
 document.querySelector(".primary-nav").addEventListener("click", (event) => {
   const item = event.target.closest(".nav-item");
@@ -234,6 +247,7 @@ themeToggle.addEventListener("click", () => {
 });
 
 workspaceCanvas.addEventListener("click", (event) => {
+  if (window.VQ2AudioEditor.handleClick(event, workspaceCanvas)) return;
   if (window.VQ2Recorder.handleClick(event, workspaceCanvas)) return;
   if (window.VQ2Ear.handleClick(event, workspaceCanvas, {
     award: (activity) => progressService.awardXp(activity),
@@ -259,6 +273,10 @@ workspaceCanvas.addEventListener("click", (event) => {
 
 workspaceCanvas.addEventListener("keydown", (event) => {
   window.VQ2Recorder.handleKeydown(event);
+});
+
+workspaceCanvas.addEventListener("input", (event) => {
+  window.VQ2AudioEditor.handleInput(event);
 });
 
 workspaceCanvas.addEventListener("submit", (event) => {
@@ -305,6 +323,8 @@ workspaceCanvas.addEventListener("submit", (event) => {
 });
 
 workspaceCanvas.addEventListener("change", (event) => {
+  if (window.VQ2AudioEditor.handleChange(event)) return;
+  if (window.VQ2Recorder.handleChange(event, workspaceCanvas)) return;
   const form = event.target.closest(".quiz-form");
   if (!form || event.target.type !== "radio") return;
   form.dataset.attemptSubmitted = "false";
